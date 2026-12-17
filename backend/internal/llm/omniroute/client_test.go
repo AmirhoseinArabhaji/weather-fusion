@@ -13,6 +13,10 @@ import (
 	"github.com/amirhosein/weather-fusion/internal/llm"
 )
 
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
 func TestResolveChatURL(t *testing.T) {
 	tests := []struct {
 		input    string
@@ -88,7 +92,7 @@ func TestSummarizeSuccess(t *testing.T) {
 	}))
 	defer server.Close()
 
-	logger := slog.New(slog.DiscardHandler)
+	logger := discardLogger()
 	client := New(server.URL, "test-key", "gpt-4o-mini", 256, logger)
 
 	res, err := client.Summarize(context.Background(), llm.SummarizeRequest{
@@ -129,7 +133,7 @@ func TestSummarizeApiError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	logger := slog.New(slog.DiscardHandler)
+	logger := discardLogger()
 	client := New(server.URL, "test-key", "invalid-model", 256, logger)
 
 	_, err := client.Summarize(context.Background(), llm.SummarizeRequest{
