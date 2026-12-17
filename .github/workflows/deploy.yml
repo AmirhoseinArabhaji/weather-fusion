@@ -3,6 +3,11 @@ name: Build and Deploy
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
@@ -10,7 +15,11 @@ env:
   FRONTEND_IMAGE: ghcr.io/amirhoseinarabhaji/weather-fusion-frontend
 
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
   build-and-push:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -63,9 +72,9 @@ jobs:
           port: ${{ secrets.SSH_PORT || 22 }}
           script: |
             set -e
-            cd ${{ vars.DEPLOY_PATH }}
+            cd "${{ vars.DEPLOY_PATH }}"
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
             export IMAGE_TAG=${{ github.sha }}
             docker compose pull backend frontend
-            docker compose up -d
+            docker compose up -d --remove-orphans
             docker image prune -f
