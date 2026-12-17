@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -27,16 +26,14 @@ type Provider struct {
 	apiKey  string
 	baseURL string
 	client  *http.Client
-	log     *slog.Logger
 }
 
 // New creates a new Weatherbit provider.
-func New(apiKey, baseURL string, log *slog.Logger) providers.WeatherProvider {
+func New(apiKey, baseURL string) providers.WeatherProvider {
 	return &Provider{
 		apiKey:  apiKey,
 		baseURL: baseURL,
 		client:  providers.NewHTTPClient(),
-		log:     log.With("provider", providerName),
 	}
 }
 
@@ -98,16 +95,17 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 			Longitude: d.Lon,
 			Timezone:  d.Timezone,
 		},
-		Provider:    providerName,
-		Temperature: d.Temp,
-		FeelsLike:   d.AppTemp,
-		Humidity:    d.RH,
-		Pressure:    d.Pres,
-		WindSpeed:   d.WindSpd,
-		WindDir:     d.WindDir,
-		Visibility:  d.Vis,
-		UVIndex:     d.UV,
-		PrecipProb:  0, // current endpoint reports precip amount, not probability
+		Provider:     providerName,
+		Temperature:  d.Temp,
+		FeelsLike:    d.AppTemp,
+		HasFeelsLike: true,
+		Humidity:     d.RH,
+		Pressure:     d.Pres,
+		WindSpeed:    d.WindSpd,
+		WindDir:      d.WindDir,
+		Visibility:   d.Vis,
+		UVIndex:      d.UV,
+		// Current endpoint reports precipitation amount, not probability.
 		Condition:   mapWeatherCode(d.Weather.Code),
 		IsDay:       podIsDay(d.Pod),
 		Description: d.Weather.Description,
@@ -151,8 +149,10 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 
 	forecast := &models.ProviderForecast{
 		Location: models.Location{
-			City:     parsed.CityName,
-			Timezone: parsed.Timezone,
+			City:      parsed.CityName,
+			Latitude:  parsed.Lat,
+			Longitude: parsed.Lon,
+			Timezone:  parsed.Timezone,
 		},
 		Provider:    providerName,
 		RawResponse: raw,
@@ -227,18 +227,14 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 func (p *Provider) buildURL(req models.WeatherRequest, endpoint string, count int) string {
 	params := url.Values{}
 	params.Set("key", p.apiKey)
-	if req.City != "" {
-		params.Set("city", req.City)
-	} else {
+	if req.HasCoordinates() {
 		params.Set("lat", strconv.FormatFloat(req.LatVal(), 'f', -1, 64))
 		params.Set("lon", strconv.FormatFloat(req.LonVal(), 'f', -1, 64))
+	} else {
+		params.Set("city", req.City)
 	}
 
-	units := "M"
-	if req.Units == "imperial" {
-		units = "I"
-	}
-	params.Set("units", units)
+	params.Set("units", "M")
 
 	switch {
 	case strings.HasSuffix(endpoint, "daily") && count > 0:
@@ -294,6 +290,6 @@ func podIsDay(pod string) *bool {
 	}
 }
 
-func (p *Provider) IsHealthy(ctx context.Context) bool {
+func (p *Provider) Configured() bool {
 	return p.apiKey != ""
 }

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -16,21 +15,23 @@ import (
 	"github.com/amirhosein/weather-fusion/internal/geocoding"
 )
 
-// baseURL is Photon's public instance. No key needed — hardcoded rather than
-// config-driven, same as open-meteo's geocoding endpoint.
-const baseURL = "https://photon.komoot.io/api/"
+// defaultBaseURL is Photon's public instance. No key needed — overridable in
+// tests via the unexported field.
+const defaultBaseURL = "https://photon.komoot.io/api/"
+
+const maxResponseBytes = 1 << 20 // 1 MiB
 
 // Geocoder is the Photon implementation of geocoding.LocationSearch.
 type Geocoder struct {
-	client *http.Client
-	log    *slog.Logger
+	baseURL string
+	client  *http.Client
 }
 
 // New creates a new Photon geocoder.
-func New(log *slog.Logger) geocoding.LocationSearch {
+func New() geocoding.LocationSearch {
 	return &Geocoder{
-		client: &http.Client{Timeout: 5 * time.Second},
-		log:    log.With("geocoder", "photon"),
+		baseURL: defaultBaseURL,
+		client:  &http.Client{Timeout: 5 * time.Second},
 	}
 }
 
@@ -52,6 +53,10 @@ type searchResponse struct {
 }
 
 func (g *Geocoder) Search(ctx context.Context, query string, limit int) ([]geocoding.LocationMatch, error) {
+	base := g.baseURL
+	if base == "" {
+		base = defaultBaseURL
+	}
 	params := url.Values{}
 	// Request more raw results than needed — OSM commonly returns several
 	// boundary variants per place (see dedupe below), so asking for exactly
@@ -65,7 +70,7 @@ func (g *Geocoder) Search(ctx context.Context, query string, limit int) ([]geoco
 	// Without this, Photon returns each place's name in its own local script
 	// (e.g. "تهران" for Tehran) — matches the rest of this app's English-only UI.
 	params.Set("lang", "en")
-	reqURL := fmt.Sprintf("%s?%s", baseURL, params.Encode())
+	reqURL := fmt.Sprintf("%s?%s", base, params.Encode())
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
@@ -78,9 +83,12 @@ func (g *Geocoder) Search(ctx context.Context, query string, limit int) ([]geoco
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("photon: read response: %w", err)
+	}
+	if len(body) > maxResponseBytes {
+		return nil, fmt.Errorf("photon: response body too large")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("photon: unexpected status %d: %s", resp.StatusCode, string(body))

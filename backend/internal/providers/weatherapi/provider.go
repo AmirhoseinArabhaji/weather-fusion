@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,16 +22,14 @@ type Provider struct {
 	apiKey  string
 	baseURL string
 	client  *http.Client
-	log     *slog.Logger
 }
 
 // New creates a new WeatherAPI provider.
-func New(apiKey, baseURL string, log *slog.Logger) providers.WeatherProvider {
+func New(apiKey, baseURL string) providers.WeatherProvider {
 	return &Provider{
 		apiKey:  apiKey,
 		baseURL: baseURL,
 		client:  providers.NewHTTPClient(),
-		log:     log.With("provider", providerName),
 	}
 }
 
@@ -124,10 +121,10 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 		return nil, fmt.Errorf("weatherapi: decode response: %w", err)
 	}
 
-	temp, feelsLike, windSpeed, visibility := parsed.Current.TempC, parsed.Current.FeelslikeC, parsed.Current.WindKph/3.6, parsed.Current.VisKm
-	if req.Units == "imperial" {
-		temp, feelsLike, windSpeed, visibility = parsed.Current.TempF, parsed.Current.FeelslikeF, parsed.Current.WindMph, parsed.Current.VisMiles
-	}
+	// WeatherAPI always returns metric fields (TempC/WindKph/VisKm) regardless
+	// of the caller's display unit; handlers convert at the edge.
+	temp, feelsLike := parsed.Current.TempC, parsed.Current.FeelslikeC
+	windSpeed, visibility := parsed.Current.WindKph/3.6, parsed.Current.VisKm
 
 	return &models.WeatherObservation{
 		Location: models.Location{
@@ -137,21 +134,22 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 			Longitude: parsed.Location.Lon,
 			Timezone:  parsed.Location.TzID,
 		},
-		Provider:    providerName,
-		Temperature: temp,
-		FeelsLike:   feelsLike,
-		Humidity:    parsed.Current.Humidity,
-		Pressure:    parsed.Current.PressureMb,
-		WindSpeed:   windSpeed,
-		WindDir:     parsed.Current.WindDegree,
-		Visibility:  visibility,
-		UVIndex:     parsed.Current.UV,
-		IsDay:       providers.BoolPtr(parsed.Current.IsDay == 1),
-		Condition:   mapCondition(parsed.Current.Condition.Text),
-		Description: parsed.Current.Condition.Text,
-		RawResponse: raw,
-		ObservedAt:  time.Unix(parsed.Current.LastUpdatedEpoch, 0).UTC(),
-		FetchedAt:   time.Now().UTC(),
+		Provider:     providerName,
+		Temperature:  temp,
+		FeelsLike:    feelsLike,
+		HasFeelsLike: true,
+		Humidity:     parsed.Current.Humidity,
+		Pressure:     parsed.Current.PressureMb,
+		WindSpeed:    windSpeed,
+		WindDir:      parsed.Current.WindDegree,
+		Visibility:   visibility,
+		UVIndex:      parsed.Current.UV,
+		IsDay:        providers.BoolPtr(parsed.Current.IsDay == 1),
+		Condition:    mapCondition(parsed.Current.Condition.Text),
+		Description:  parsed.Current.Condition.Text,
+		RawResponse:  raw,
+		ObservedAt:   time.Unix(parsed.Current.LastUpdatedEpoch, 0).UTC(),
+		FetchedAt:    time.Now().UTC(),
 	}, nil
 }
 
@@ -164,13 +162,13 @@ func (p *Provider) buildCurrentURL(req models.WeatherRequest) string {
 	return fmt.Sprintf("%s/current.json?%s", p.baseURL, params.Encode())
 }
 
-// cityOrCoords formats a request as WeatherAPI's "q" value: city name if
-// present, else "lat,lon".
+// cityOrCoords formats a request as WeatherAPI's "q" value, preferring
+// coordinates when available so every provider queries the same point.
 func cityOrCoords(req models.WeatherRequest) string {
-	if req.City != "" {
-		return req.City
+	if req.HasCoordinates() {
+		return fmt.Sprintf("%f,%f", req.LatVal(), req.LonVal())
 	}
-	return fmt.Sprintf("%f,%f", req.LatVal(), req.LonVal())
+	return req.City
 }
 
 // get performs a GET request and returns the raw response body. Non-2xx
@@ -232,12 +230,12 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 		return nil, fmt.Errorf("weatherapi: decode forecast response: %w", err)
 	}
 
-	return buildProviderForecast(parsed, req, raw), nil
+	return buildProviderForecast(parsed, raw), nil
 }
 
 // buildProviderForecast maps a parsed forecastResponse (shared by /forecast.json
-// and /future.json) into our domain model, honoring req.Units.
-func buildProviderForecast(parsed forecastResponse, req models.WeatherRequest, raw []byte) *models.ProviderForecast {
+// and /future.json) into our domain model in canonical metric units.
+func buildProviderForecast(parsed forecastResponse, raw []byte) *models.ProviderForecast {
 	forecast := &models.ProviderForecast{
 		Location:    models.Location{City: parsed.Location.Name},
 		Provider:    providerName,
@@ -246,9 +244,6 @@ func buildProviderForecast(parsed forecastResponse, req models.WeatherRequest, r
 	}
 	for _, fd := range parsed.Forecast.Forecastday {
 		tempMin, tempMax, windSpeed := fd.Day.MinTempC, fd.Day.MaxTempC, fd.Day.MaxWindKph/3.6
-		if req.Units == "imperial" {
-			tempMin, tempMax, windSpeed = fd.Day.MinTempF, fd.Day.MaxTempF, fd.Day.MaxWindMph
-		}
 		forecast.Days = append(forecast.Days, models.DailyForecast{
 			Date:        time.Unix(fd.DateEpoch, 0).UTC(),
 			TempMin:     tempMin,
@@ -298,13 +293,9 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 	}
 	for _, fd := range parsed.Forecast.Forecastday {
 		for _, h := range fd.Hour {
-			temp := h.TempC
-			if req.Units == "imperial" {
-				temp = h.TempF
-			}
 			hourly.Hours = append(hourly.Hours, models.HourlyForecast{
 				Time:        time.Unix(h.TimeEpoch, 0).UTC(),
-				Temperature: temp,
+				Temperature: h.TempC,
 				PrecipProb:  h.ChanceOfRain / 100,
 				Condition:   mapCondition(h.Condition.Text),
 				Description: h.Condition.Text,
@@ -314,7 +305,7 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 	return hourly, nil
 }
 
-func (p *Provider) IsHealthy(ctx context.Context) bool {
+func (p *Provider) Configured() bool {
 	return p.apiKey != ""
 }
 
@@ -338,7 +329,7 @@ func (p *Provider) FetchFuture(ctx context.Context, req models.WeatherRequest, d
 		return nil, fmt.Errorf("weatherapi: decode future response: %w", err)
 	}
 
-	return buildProviderForecast(parsed, req, raw), nil
+	return buildProviderForecast(parsed, raw), nil
 }
 
 // IPLocation is the result of an IP geolocation lookup (/ip.json).

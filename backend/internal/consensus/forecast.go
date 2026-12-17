@@ -74,7 +74,7 @@ func MergeDaily(forecasts []*models.ProviderForecast) []models.DailyForecast {
 			b.tempMaxs = append(b.tempMaxs, d.TempMax)
 			b.humidities = append(b.humidities, float64(d.Humidity))
 			b.winds = append(b.winds, d.WindSpeed)
-			if f.Provider != excludedPrecipProvider {
+			if !f.PrecipProbIsBinary {
 				b.precips = append(b.precips, d.PrecipProb)
 			}
 			b.conditions[d.Condition]++
@@ -149,7 +149,7 @@ func MergeHourly(forecasts []*models.ProviderHourlyForecast) []models.ConsensusH
 				order = append(order, key)
 			}
 			b.temps = append(b.temps, h.Temperature)
-			if f.Provider != excludedPrecipProvider {
+			if !f.PrecipProbIsBinary {
 				b.precips = append(b.precips, h.PrecipProb)
 			}
 			b.conditions[h.Condition]++
@@ -209,13 +209,20 @@ func maxOf(vals []float64) float64 {
 	return m
 }
 
-// majorityOf picks the most frequently reported condition.
+// majorityOf picks the most frequently reported condition. Ties are broken
+// deterministically by condition name instead of Go map iteration order.
 func majorityOf(counts map[models.WeatherCondition]int) models.WeatherCondition {
+	keys := make([]string, 0, len(counts))
+	for cond := range counts {
+		keys = append(keys, string(cond))
+	}
+	sort.Strings(keys)
 	var best models.WeatherCondition
 	var max int
-	for cond, count := range counts {
-		if count > max {
-			best, max = cond, count
+	for _, key := range keys {
+		cond := models.WeatherCondition(key)
+		if counts[cond] > max {
+			best, max = cond, counts[cond]
 		}
 	}
 	return best
