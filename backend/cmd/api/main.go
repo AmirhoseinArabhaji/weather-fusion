@@ -1,5 +1,5 @@
-// Package api wires all dependencies and starts the HTTP server.
-package api
+// Command api wires all dependencies and starts the HTTP server.
+package main
 
 import (
 	"context"
@@ -31,8 +31,12 @@ import (
 	"github.com/amirhosein/weather-fusion/pkg/logger"
 )
 
-// Run is the application entry point called from main.
-func Run() {
+func main() {
+	run()
+}
+
+// run is the application entry point.
+func run() {
 	// Load configuration from environment / .env file
 	cfg, err := config.Load()
 	if err != nil {
