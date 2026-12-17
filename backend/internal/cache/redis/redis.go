@@ -66,17 +66,78 @@ func (c *client) FlushAll(ctx context.Context) error {
 	return c.rdb.FlushAll(ctx).Err()
 }
 
+var incrScript = goredis.NewScript(`
+local v = redis.call('INCR', KEYS[1])
+if v == 1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return v
+`)
+
 func (c *client) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
-	var incr *goredis.IntCmd
-	_, err := c.rdb.Pipelined(ctx, func(pipe goredis.Pipeliner) error {
-		incr = pipe.Incr(ctx, key)
-		pipe.ExpireNX(ctx, key, ttl)
-		return nil
-	})
+	return incrScript.Run(ctx, c.rdb, []string{key}, int64(ttl.Seconds())).Int64()
+}
+
+func (c *client) Ping(ctx context.Context) error {
+	return c.rdb.Ping(ctx).Err()
+}
+
+var allowLocationScript = goredis.NewScript(`
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  return {1, 0, 0}
+end
+local limit = tonumber(ARGV[1])
+local current = tonumber(redis.call('GET', KEYS[2]) or '0')
+if current >= limit then
+  local ttl = redis.call('TTL', KEYS[2])
+  if ttl < 0 then ttl = tonumber(ARGV[2]) end
+  return {0, 0, ttl}
+end
+local total = redis.call('INCR', KEYS[2])
+if total == 1 then
+  redis.call('EXPIRE', KEYS[2], ARGV[2])
+end
+redis.call('SET', KEYS[1], '1', 'EX', ARGV[2])
+return {1, 1, 0}
+`)
+
+func locationKeys(clientID, locationID string) (markerKey, totalKey string) {
+	return fmt.Sprintf("ratelimit:newloc:%s:loc:%s", clientID, locationID),
+		fmt.Sprintf("ratelimit:newloc:%s:total", clientID)
+}
+
+func (c *client) AllowLocationAdd(ctx context.Context, clientID, locationID string, limit int, window time.Duration) (cache.RateLimitDecision, error) {
+	markerKey, totalKey := locationKeys(clientID, locationID)
+	res, err := allowLocationScript.Run(ctx, c.rdb, []string{markerKey, totalKey}, limit, int64(window.Seconds())).Slice()
 	if err != nil {
-		return 0, err
+		return cache.RateLimitDecision{}, err
 	}
-	return incr.Val(), nil
+	if len(res) < 3 {
+		return cache.RateLimitDecision{}, fmt.Errorf("unexpected rate-limit script result")
+	}
+	allowed, _ := res[0].(int64)
+	counted, _ := res[1].(int64)
+	retryAfter, _ := res[2].(int64)
+	return cache.RateLimitDecision{
+		Allowed:    allowed == 1,
+		Counted:    counted == 1,
+		RetryAfter: time.Duration(retryAfter) * time.Second,
+	}, nil
+}
+
+var releaseLocationScript = goredis.NewScript(`
+if redis.call('DEL', KEYS[1]) == 1 then
+  local current = tonumber(redis.call('GET', KEYS[2]) or '0')
+  if current > 0 then
+    redis.call('DECR', KEYS[2])
+  end
+end
+return 1
+`)
+
+func (c *client) ReleaseLocationAdd(ctx context.Context, clientID, locationID string) error {
+	markerKey, totalKey := locationKeys(clientID, locationID)
+	return releaseLocationScript.Run(ctx, c.rdb, []string{markerKey, totalKey}).Err()
 }
 
 func (c *client) Close() error {

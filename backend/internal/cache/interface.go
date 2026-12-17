@@ -6,6 +6,17 @@ import (
 	"time"
 )
 
+// RateLimitDecision is the outcome of an AllowLocationAdd check.
+type RateLimitDecision struct {
+	// Allowed is true when the request may proceed.
+	Allowed bool
+	// Counted is true when this request consumed a new-location slot; callers
+	// should call ReleaseLocationAdd if the request ultimately fails.
+	Counted bool
+	// RetryAfter is how long until the current window resets (set when denied).
+	RetryAfter time.Duration
+}
+
 // Cache is a generic key-value store interface.
 // Implementations include Redis (production) and in-memory (testing).
 type Cache interface {
@@ -26,9 +37,22 @@ type Cache interface {
 	FlushAll(ctx context.Context) error
 
 	// Incr atomically increments the counter at key and returns its new value.
-	// ttl is applied only when the key is first created (EXPIRE NX), so it
-	// isn't pushed out by later increments within the same window.
+	// ttl is applied only when the key is first created so it isn't pushed out
+	// by later increments within the same window.
 	Incr(ctx context.Context, key string, ttl time.Duration) (int64, error)
+
+	// Ping verifies the store is reachable.
+	Ping(ctx context.Context) error
+
+	// AllowLocationAdd atomically checks whether clientID may query another
+	// distinct location within window. A given (clientID, locationID) pair
+	// counts at most once per window, so concurrent requests for the same
+	// location (e.g. current + forecast) share one slot.
+	AllowLocationAdd(ctx context.Context, clientID, locationID string, limit int, window time.Duration) (RateLimitDecision, error)
+
+	// ReleaseLocationAdd rolls back a counted location reservation when the
+	// corresponding fetch failed and should not consume budget.
+	ReleaseLocationAdd(ctx context.Context, clientID, locationID string) error
 
 	// Close releases the underlying connection.
 	Close() error

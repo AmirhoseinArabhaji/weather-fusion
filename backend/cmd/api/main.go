@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -27,101 +28,115 @@ import (
 	"github.com/amirhosein/weather-fusion/internal/providers/visualcrossing"
 	"github.com/amirhosein/weather-fusion/internal/providers/weatherapi"
 	"github.com/amirhosein/weather-fusion/internal/providers/weatherbit"
-	"github.com/amirhosein/weather-fusion/internal/repositories/postgres"
 	"github.com/amirhosein/weather-fusion/pkg/logger"
 )
 
 func main() {
-	run()
-}
-
-// run is the application entry point.
-func run() {
-	// Load configuration from environment / .env file
-	cfg, err := config.Load()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "config error: %v\n", err)
+	if err := run(); err != nil {
+		fmt.Fprintf(os.Stderr, "fatal: %v\n", err)
 		os.Exit(1)
 	}
+}
 
-	// Initialize application logger
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("config error: %w", err)
+	}
+
 	log := logger.New(cfg.LogLevel, cfg.LogFormat)
 	slog.SetDefault(log)
 	log.Info("starting weather-fusion", "version", cfg.AppVersion, "env", cfg.AppEnv)
 
-	// Connect to database
-	db, err := postgres.Connect(cfg)
-	if err != nil {
-		log.Error("database connection failed", "error", err)
-		os.Exit(1)
-	}
-	defer db.Close()
-	log.Info("database connected")
-
-	// Connect to cache store
 	cache, err := redis.NewClient(cfg)
 	if err != nil {
-		log.Error("redis connection failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("redis connection failed: %w", err)
 	}
 	defer cache.Close()
 	log.Info("redis connected")
 
-	// Build weather providers, LLM client, and wire the HTTP router
 	weatherProviders := buildProviders(cfg, log)
 	llmClient := buildLLM(cfg, log)
-	geocoder := photon.New(log)
+	if llmClient == nil || !llmClient.Enabled() {
+		log.Warn("LLM not configured; using deterministic fallback summaries")
+	} else {
+		log.Info("LLM enabled", "provider", cfg.LLMProvider, "model", llmClient.ModelName())
+	}
+	geocoder := photon.New()
 	router := handlers.NewRouter(cfg, log, weatherProviders, llmClient, geocoder, cache)
 
-	// Configure HTTP server
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%s", cfg.AppPort),
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 
-	// Start server in a non-blocking goroutine
+	serverErr := make(chan error, 1)
 	go func() {
 		log.Info("server listening", "addr", srv.Addr)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Error("server error", "error", err)
-			os.Exit(1)
-		}
+		serverErr <- srv.ListenAndServe()
 	}()
 
-	// Wait for interrupt signal for graceful shutdown
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
-	log.Info("shutdown signal received")
+	defer signal.Stop(quit)
 
-	// Give outstanding requests up to 10 seconds to complete
+	select {
+	case err := <-serverErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("server error: %w", err)
+		}
+		return nil
+	case sig := <-quit:
+		log.Info("shutdown signal received", "signal", sig.String())
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Error("server shutdown error", "error", err)
 	}
 	log.Info("server stopped gracefully")
+	return nil
 }
 
-// buildProviders constructs the list of weather providers from configuration.
+// buildProviders constructs the list of configured weather providers.
 func buildProviders(cfg *config.Config, log *slog.Logger) []providers.WeatherProvider {
-	return []providers.WeatherProvider{
-		openweather.New(cfg.OpenWeatherAPIKey, cfg.OpenWeatherBaseURL, log),
-		weatherapi.New(cfg.WeatherAPIKey, cfg.WeatherAPIBaseURL, log),
-		openmeteo.New("", cfg.OpenMeteoBaseURL, log),
-		visualcrossing.New(cfg.VisualCrossingAPIKey, cfg.VisualCrossingBaseURL, log),
-		tomorrowio.New(cfg.TomorrowIOAPIKey, cfg.TomorrowIOBaseURL, log),
-		weatherbit.New(cfg.WeatherbitAPIKey, cfg.WeatherbitBaseURL, log),
-		metno.New("", cfg.MetnoBaseURL, cfg.MetnoUserAgent, log),
+	all := []providers.WeatherProvider{
+		openweather.New(cfg.OpenWeatherAPIKey, cfg.OpenWeatherBaseURL),
+		weatherapi.New(cfg.WeatherAPIKey, cfg.WeatherAPIBaseURL),
+		openmeteo.New(cfg.OpenMeteoBaseURL),
+		visualcrossing.New(cfg.VisualCrossingAPIKey, cfg.VisualCrossingBaseURL),
+		tomorrowio.New(cfg.TomorrowIOAPIKey, cfg.TomorrowIOBaseURL),
+		weatherbit.New(cfg.WeatherbitAPIKey, cfg.WeatherbitBaseURL),
+		metno.New(cfg.MetnoBaseURL, cfg.MetnoUserAgent),
 	}
+
+	enabled := make([]providers.WeatherProvider, 0, len(all))
+	names := make([]string, 0, len(all))
+	for _, p := range all {
+		if !p.Configured() {
+			log.Info("provider not configured, skipping", "provider", p.Name())
+			continue
+		}
+		enabled = append(enabled, p)
+		names = append(names, p.Name())
+	}
+	if len(enabled) == 0 {
+		log.Warn("no weather providers configured")
+	} else {
+		log.Info("weather providers enabled", "providers", names)
+	}
+	return enabled
 }
 
 // buildLLM constructs the LLM service based on configured provider.
 func buildLLM(cfg *config.Config, log *slog.Logger) llm.LLMService {
 	switch strings.ToLower(cfg.LLMProvider) {
+	case "", "none":
+		return nil
 	case "gemini":
 		return gemini.New(cfg.GeminiAPIKey, cfg.GeminiModel, cfg.GeminiMaxTokens, log)
 	default:
