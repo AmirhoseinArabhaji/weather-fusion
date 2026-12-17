@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,14 +17,16 @@ import (
 )
 
 const (
-	defaultModel = "gemini-flash-latest"
-	baseURL      = "https://generativelanguage.googleapis.com/v1beta"
+	defaultModel     = "gemini-flash-latest"
+	defaultBaseURL   = "https://generativelanguage.googleapis.com/v1beta"
+	maxResponseBytes = 1 << 20 // 1 MiB
 )
 
 // Client is the Gemini implementation of llm.LLMService.
 type Client struct {
 	apiKey    string
 	model     string
+	baseURL   string
 	maxTokens int
 	client    *http.Client
 	log       *slog.Logger
@@ -37,6 +40,7 @@ func New(apiKey, model string, maxTokens int, log *slog.Logger) llm.LLMService {
 	return &Client{
 		apiKey:    apiKey,
 		model:     model,
+		baseURL:   defaultBaseURL,
 		maxTokens: maxTokens,
 		client:    &http.Client{Timeout: 20 * time.Second},
 		log:       log.With("llm", "gemini"),
@@ -45,25 +49,12 @@ func New(apiKey, model string, maxTokens int, log *slog.Logger) llm.LLMService {
 
 func (c *Client) ModelName() string { return c.model }
 
+// Enabled reports whether an API key is configured.
+func (c *Client) Enabled() bool { return c.apiKey != "" }
+
 func (c *Client) Summarize(ctx context.Context, req llm.SummarizeRequest) (*llm.LLMResponse, error) {
 	prompt := llm.FormatSummarizePrompt(req)
 	return c.generate(ctx, llm.SummarizeSystemPrompt, prompt)
-}
-
-func (c *Client) Analyze(ctx context.Context, req llm.AnalyzeRequest) (*llm.LLMResponse, error) {
-	data, err := json.Marshal(map[string]any{
-		"city":       req.City,
-		"historical": req.HistoricalData,
-		"forecast":   req.ForecastData,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("gemini: marshal analyze input: %w", err)
-	}
-	return c.generate(ctx, llm.AnalyzeSystemPrompt, string(data))
-}
-
-func (c *Client) IsAvailable(ctx context.Context) bool {
-	return c.apiKey != ""
 }
 
 type generateRequest struct {
@@ -107,13 +98,22 @@ type apiError struct {
 	} `json:"error"`
 }
 
-// generate calls Gemini's generateContent endpoint, retrying on transient
-// regularly enough that a single attempt isn't reliable.
+type httpStatusError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("gemini: status %d: %s", e.StatusCode, e.Message)
+}
+
+// generate calls Gemini's generateContent endpoint, retrying transient errors.
 func (c *Client) generate(ctx context.Context, systemPrompt, userPrompt string) (*llm.LLMResponse, error) {
 	const maxAttempts = 3
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
+			c.log.DebugContext(ctx, "retrying llm request", "attempt", attempt, "error", lastErr)
 			select {
 			case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
 			case <-ctx.Done():
@@ -133,7 +133,11 @@ func (c *Client) generate(ctx context.Context, systemPrompt, userPrompt string) 
 }
 
 func isRetryable(err error) bool {
-	return strings.Contains(err.Error(), "status 503") || strings.Contains(err.Error(), "status 429")
+	var statusErr *httpStatusError
+	if !errors.As(err, &statusErr) {
+		return false
+	}
+	return statusErr.StatusCode == http.StatusTooManyRequests || statusErr.StatusCode >= 500
 }
 
 func (c *Client) doGenerate(ctx context.Context, systemPrompt, userPrompt string) (*llm.LLMResponse, error) {
@@ -156,12 +160,15 @@ func (c *Client) doGenerate(ctx context.Context, systemPrompt, userPrompt string
 		return nil, fmt.Errorf("gemini: marshal request: %w", err)
 	}
 
-	reqURL := fmt.Sprintf("%s/models/%s:generateContent?key=%s", baseURL, c.model, c.apiKey)
+	base := strings.TrimRight(c.baseURL, "/")
+	reqURL := fmt.Sprintf("%s/models/%s:generateContent", base, c.model)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("gemini: build request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	// Header auth avoids leaking the key in URLs/logs.
+	httpReq.Header.Set("x-goog-api-key", c.apiKey)
 
 	resp, err := c.client.Do(httpReq)
 	if err != nil {
@@ -169,17 +176,21 @@ func (c *Client) doGenerate(ctx context.Context, systemPrompt, userPrompt string
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("gemini: read response: %w", err)
 	}
+	if len(respBody) > maxResponseBytes {
+		return nil, fmt.Errorf("gemini: response body too large")
+	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := string(respBody)
 		var apiErr apiError
 		if json.Unmarshal(respBody, &apiErr) == nil && apiErr.Error.Message != "" {
-			return nil, fmt.Errorf("gemini: status %d: %s", resp.StatusCode, apiErr.Error.Message)
+			msg = apiErr.Error.Message
 		}
-		return nil, fmt.Errorf("gemini: unexpected status %d: %s", resp.StatusCode, string(respBody))
+		return nil, &httpStatusError{StatusCode: resp.StatusCode, Message: msg}
 	}
 
 	var parsed generateResponse
@@ -194,7 +205,6 @@ func (c *Client) doGenerate(ctx context.Context, systemPrompt, userPrompt string
 		Content:    parsed.Candidates[0].Content.Parts[0].Text,
 		TokensUsed: parsed.UsageMetadata.TotalTokenCount,
 		Model:      c.model,
-		Confidence: 1.0,
 	}, nil
 }
 
