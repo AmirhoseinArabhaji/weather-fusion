@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,16 +22,14 @@ type Provider struct {
 	apiKey  string
 	baseURL string
 	client  *http.Client
-	log     *slog.Logger
 }
 
 // New creates a new OpenWeather provider.
-func New(apiKey, baseURL string, log *slog.Logger) providers.WeatherProvider {
+func New(apiKey, baseURL string) providers.WeatherProvider {
 	return &Provider{
 		apiKey:  apiKey,
 		baseURL: baseURL,
 		client:  providers.NewHTTPClient(),
-		log:     log.With("provider", providerName),
 	}
 }
 
@@ -100,38 +97,35 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 			Latitude:  parsed.Coord.Lat,
 			Longitude: parsed.Coord.Lon,
 		},
-		Provider:    providerName,
-		Temperature: parsed.Main.Temp,
-		FeelsLike:   parsed.Main.FeelsLike,
-		Humidity:    parsed.Main.Humidity,
-		Pressure:    parsed.Main.Pressure,
-		WindSpeed:   parsed.Wind.Speed,
-		WindDir:     parsed.Wind.Deg,
-		Visibility:  parsed.Visibility / 1000, // metres -> km
-		Condition:   condition,
-		IsDay:       isDay,
-		Description: description,
-		RawResponse: raw,
-		ObservedAt:  time.Unix(parsed.Dt, 0).UTC(),
-		FetchedAt:   time.Now().UTC(),
+		Provider:     providerName,
+		Temperature:  parsed.Main.Temp,
+		FeelsLike:    parsed.Main.FeelsLike,
+		HasFeelsLike: true,
+		Humidity:     parsed.Main.Humidity,
+		Pressure:     parsed.Main.Pressure,
+		WindSpeed:    parsed.Wind.Speed,
+		WindDir:      parsed.Wind.Deg,
+		Visibility:   parsed.Visibility / 1000, // metres -> km
+		Condition:    condition,
+		IsDay:        isDay,
+		Description:  description,
+		RawResponse:  raw,
+		ObservedAt:   time.Unix(parsed.Dt, 0).UTC(),
+		FetchedAt:    time.Now().UTC(),
 	}, nil
 }
 
-// buildCurrentURL prefers city name (native to this endpoint); falls back to lat/lon.
+// buildCurrentURL prefers coordinates (consistent across providers) and falls
+// back to the city name. Always requests metric/canonical units.
 func (p *Provider) buildCurrentURL(req models.WeatherRequest) string {
-	units := req.Units
-	if units == "" {
-		units = "metric"
-	}
-
 	params := url.Values{}
 	params.Set("appid", p.apiKey)
-	params.Set("units", units)
-	if req.City != "" {
-		params.Set("q", req.City)
-	} else {
+	params.Set("units", "metric")
+	if req.HasCoordinates() {
 		params.Set("lat", fmt.Sprintf("%f", req.LatVal()))
 		params.Set("lon", fmt.Sprintf("%f", req.LonVal()))
+	} else {
+		params.Set("q", req.City)
 	}
 	return fmt.Sprintf("%s/weather?%s", p.baseURL, params.Encode())
 }
@@ -239,22 +233,17 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 	}, nil
 }
 
-// buildForecastURL prefers city name (native to this endpoint); falls back to lat/lon.
+// buildForecastURL prefers coordinates and always requests metric units.
 func (p *Provider) buildForecastURL(req models.WeatherRequest, cnt int) string {
-	units := req.Units
-	if units == "" {
-		units = "metric"
-	}
-
 	params := url.Values{}
 	params.Set("appid", p.apiKey)
-	params.Set("units", units)
+	params.Set("units", "metric")
 	params.Set("cnt", fmt.Sprintf("%d", cnt))
-	if req.City != "" {
-		params.Set("q", req.City)
-	} else {
+	if req.HasCoordinates() {
 		params.Set("lat", fmt.Sprintf("%f", req.LatVal()))
 		params.Set("lon", fmt.Sprintf("%f", req.LonVal()))
+	} else {
+		params.Set("q", req.City)
 	}
 	return fmt.Sprintf("%s/forecast?%s", p.baseURL, params.Encode())
 }
@@ -401,6 +390,6 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 	return hourly, nil
 }
 
-func (p *Provider) IsHealthy(ctx context.Context) bool {
+func (p *Provider) Configured() bool {
 	return p.apiKey != ""
 }

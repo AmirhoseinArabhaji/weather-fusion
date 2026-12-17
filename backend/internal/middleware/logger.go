@@ -28,6 +28,9 @@ func Logger(log *slog.Logger) gin.HandlerFunc {
 			"ip", c.ClientIP(),
 			"user_agent", c.Request.UserAgent(),
 		}
+		if id := RequestIDFromContext(c); id != "" {
+			attrs = append(attrs, "request_id", id)
+		}
 		if query != "" {
 			attrs = append(attrs, "query", query)
 		}

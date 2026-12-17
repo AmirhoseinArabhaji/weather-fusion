@@ -9,12 +9,13 @@ type ProviderReading struct {
 	Temperature float64 `json:"temperature"`
 	Condition   string  `json:"condition"`
 	Humidity    int     `json:"humidity"`
-	PrecipProb  float64 `json:"precip_prob"`
 }
 
 // SummarizeRequest carries the input for a weather summary generation.
+// Numeric values are expressed in Units ("metric" or "imperial").
 type SummarizeRequest struct {
 	City        string            `json:"city"`
+	Units       string            `json:"units,omitempty"`
 	Temperature float64           `json:"temperature"`
 	FeelsLike   float64           `json:"feels_like"`
 	TempMin     float64           `json:"temp_min"`
@@ -23,26 +24,17 @@ type SummarizeRequest struct {
 	TempStdDev  float64           `json:"temp_std_dev"`
 	Humidity    float64           `json:"humidity"`
 	WindSpeed   float64           `json:"wind_speed"`
-	PrecipProb  float64           `json:"precip_prob"`
+	PrecipProb  *float64          `json:"precip_prob,omitempty"`
 	Condition   string            `json:"condition"`
 	Confidence  float64           `json:"confidence"`
-	Description string            `json:"description,omitempty"`
 	Providers   []ProviderReading `json:"providers,omitempty"`
-}
-
-// AnalyzeRequest carries structured weather data for trend analysis.
-type AnalyzeRequest struct {
-	City           string
-	HistoricalData []map[string]interface{}
-	ForecastData   []map[string]interface{}
 }
 
 // LLMResponse is the generic output from any LLM operation.
 type LLMResponse struct {
-	Content    string  // Generated text
-	TokensUsed int     // Prompt + completion tokens consumed
-	Model      string  // Model that produced the response
-	Confidence float64 // 0–1 confidence score where applicable
+	Content    string // Generated text
+	TokensUsed int    // Prompt + completion tokens consumed
+	Model      string // Model that produced the response
 }
 
 // LLMService is the contract for AI/LLM integrations.
@@ -52,12 +44,10 @@ type LLMService interface {
 	// Summarize generates a natural-language weather summary for the given conditions.
 	Summarize(ctx context.Context, req SummarizeRequest) (*LLMResponse, error)
 
-	// Analyze performs trend analysis over historical and forecast data.
-	Analyze(ctx context.Context, req AnalyzeRequest) (*LLMResponse, error)
-
 	// ModelName returns the identifier of the underlying model.
 	ModelName() string
 
-	// IsAvailable returns true if the LLM backend is reachable.
-	IsAvailable(ctx context.Context) bool
+	// Enabled reports whether the backend is configured with credentials/URL
+	// and may be called. It does not perform network reachability checks.
+	Enabled() bool
 }

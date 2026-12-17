@@ -6,9 +6,15 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/amirhosein/weather-fusion/internal/models"
 )
 
 const defaultTimeout = 10 * time.Second
+
+// maxResponseBytes bounds provider response reads to protect the server from
+// oversized/malformed upstream responses.
+const maxResponseBytes = 2 << 20 // 2 MiB
 
 // NewHTTPClient returns the http.Client every provider constructs itself with.
 func NewHTTPClient() *http.Client {
@@ -44,9 +50,12 @@ func HTTPGet(ctx context.Context, client *http.Client, reqURL string, headers ma
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response body: %w", err)
+	}
+	if len(body) > maxResponseBytes {
+		return nil, fmt.Errorf("response body exceeds %d bytes", maxResponseBytes)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -59,3 +68,25 @@ func HTTPGet(ctx context.Context, client *http.Client, reqURL string, headers ma
 // BoolPtr returns a pointer to b, for building the optional *bool fields
 // (e.g. WeatherObservation.IsDay) a provider only sometimes reports.
 func BoolPtr(b bool) *bool { return &b }
+
+// FloatPtr returns a pointer to f, for building optional *float64 fields
+// (e.g. WeatherObservation.PrecipProb).
+func FloatPtr(f float64) *float64 { return &f }
+
+// TrimHourly drops hours before the current UTC hour and caps the result to at
+// most max hours, keeping responses from carrying multi-day hourly payloads
+// when the UI only needs the near-term window.
+func TrimHourly(hours []models.HourlyForecast, max int) []models.HourlyForecast {
+	cutoff := time.Now().UTC().Truncate(time.Hour)
+	out := make([]models.HourlyForecast, 0, min(len(hours), max))
+	for _, h := range hours {
+		if h.Time.Before(cutoff) {
+			continue
+		}
+		out = append(out, h)
+		if len(out) == max {
+			break
+		}
+	}
+	return out
+}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -25,16 +24,14 @@ type Provider struct {
 	apiKey  string
 	baseURL string
 	client  *http.Client
-	log     *slog.Logger
 }
 
 // New creates a new tomorrow.io provider.
-func New(apiKey, baseURL string, log *slog.Logger) providers.WeatherProvider {
+func New(apiKey, baseURL string) providers.WeatherProvider {
 	return &Provider{
 		apiKey:  apiKey,
 		baseURL: baseURL,
 		client:  providers.NewHTTPClient(),
-		log:     log.With("provider", providerName),
 	}
 }
 
@@ -89,20 +86,21 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 			Latitude:  parsed.Location.Lat,
 			Longitude: parsed.Location.Lon,
 		},
-		Provider:    providerName,
-		Temperature: v.Temperature,
-		FeelsLike:   v.TemperatureApparent,
-		Humidity:    int(v.Humidity),
-		Pressure:    v.PressureSeaLevel,
-		WindSpeed:   v.WindSpeed,
-		WindDir:     int(v.WindDirection),
-		Visibility:  v.Visibility,
-		PrecipProb:  v.PrecipitationProbability / 100,
-		Condition:   mapWeatherCode(v.WeatherCode),
-		Description: describeWeatherCode(v.WeatherCode),
-		RawResponse: raw,
-		ObservedAt:  observedAt,
-		FetchedAt:   time.Now().UTC(),
+		Provider:     providerName,
+		Temperature:  v.Temperature,
+		FeelsLike:    v.TemperatureApparent,
+		HasFeelsLike: true,
+		Humidity:     int(v.Humidity),
+		Pressure:     v.PressureSeaLevel,
+		WindSpeed:    v.WindSpeed,
+		WindDir:      int(v.WindDirection),
+		Visibility:   v.Visibility,
+		PrecipProb:   providers.FloatPtr(v.PrecipitationProbability / 100),
+		Condition:    mapWeatherCode(v.WeatherCode),
+		Description:  describeWeatherCode(v.WeatherCode),
+		RawResponse:  raw,
+		ObservedAt:   observedAt,
+		FetchedAt:    time.Now().UTC(),
 	}, nil
 }
 
@@ -218,23 +216,17 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 	return hourly, nil
 }
 
-// buildURL prefers city text; falls back to "lat,lon" — tomorrow.io's
-// "location" parameter accepts either natively.
+// buildURL prefers coordinates and always requests metric units.
 func (p *Provider) buildURL(req models.WeatherRequest, endpoint, timesteps string) string {
 	location := req.City
-	if location == "" {
+	if req.HasCoordinates() {
 		location = fmt.Sprintf("%f,%f", req.LatVal(), req.LonVal())
-	}
-
-	units := "metric"
-	if req.Units == "imperial" {
-		units = "imperial"
 	}
 
 	params := url.Values{}
 	params.Set("apikey", p.apiKey)
 	params.Set("location", location)
-	params.Set("units", units)
+	params.Set("units", "metric")
 	if timesteps != "" {
 		params.Set("timesteps", timesteps)
 	}
@@ -327,6 +319,6 @@ func describeWeatherCode(code int) string {
 	}
 }
 
-func (p *Provider) IsHealthy(ctx context.Context) bool {
+func (p *Provider) Configured() bool {
 	return p.apiKey != ""
 }
