@@ -314,6 +314,14 @@ button {
   text-underline-offset: 2px;
 }
 
+.wf-footer-links {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
 .wf-action-button {
   background: transparent;
   border: 1px solid currentColor;

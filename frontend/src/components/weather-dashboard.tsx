@@ -13,6 +13,7 @@ import HourlyOutlook from '@/components/dashboard/hourly-outlook';
 import DailyForecast from '@/components/dashboard/daily-forecast';
 import ProviderSignals from '@/components/dashboard/provider-signals';
 import Notice from '@/components/dashboard/notice';
+import DesignSwitchLink from '@/components/design-switch-link';
 import type { DailyPoint, HeroMetric, HourlyPoint, ProviderRow } from '@/components/dashboard/types';
 import { CONDITION_ICON, rainColorFor, gradFor, glowFor, themeTokens, weatherIconFor } from '@/components/dashboard-theme';
 import {
@@ -447,7 +448,10 @@ export default function WeatherDashboard() {
             Location comes from your saved choice, the URL, approximate IP lookup (ipwho.is), or GPS only when you click
             Locate me. Consensus data is informational and is not a substitute for official weather warnings.
           </div>
-          <div>© {new Date().getFullYear()} Amirhosein Arabhaji. All rights reserved.</div>
+          <div className="wf-footer-links">
+            <DesignSwitchLink href="/new-look">Preview new look →</DesignSwitchLink>
+            <span>© {new Date().getFullYear()} Amirhosein Arabhaji. All rights reserved.</span>
+          </div>
         </footer>
       </div>
 
