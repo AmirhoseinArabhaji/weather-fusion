@@ -54,3 +54,23 @@ func TestLoadInvalidConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultCORSAllowsBothLoopbackOrigins(t *testing.T) {
+	t.Setenv("APP_PORT", "8080")
+	t.Setenv("CACHE_TTL_SECONDS", "300")
+	t.Setenv("RATE_LIMIT_NEW_LOCATIONS_PER_HOUR", "5")
+	t.Setenv("RATE_LIMIT_SEARCHES_PER_HOUR", "120")
+	t.Setenv("LLM_PROVIDER", "omniroute")
+	t.Setenv("LOG_LEVEL", "info")
+	t.Setenv("LOG_FORMAT", "json")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "")
+	t.Setenv("TRUSTED_PROXIES", "127.0.0.1")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("expected config to load, got %v", err)
+	}
+	if cfg.CORSAllowedOrigins != "http://localhost:3000,http://127.0.0.1:3000" {
+		t.Errorf("unexpected default CORS origins: %q", cfg.CORSAllowedOrigins)
+	}
+}
