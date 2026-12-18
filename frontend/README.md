@@ -63,6 +63,7 @@ Open [http://localhost:3000](http://localhost:3000). The backend must be running
 - URL-shareable manual locations (`?city=` or `?lat=&lon=&city=`); explicit "Locate me" GPS button (no unprompted permission dialog).
 - Accessible combobox autocomplete, ARIA toggle groups, live regions, loading skeletons, retry/refresh, attribution footer.
 - Deterministic provider colors/labels/ordering and agreement stats that never claim "High" confidence with no/single-provider data.
+- Expanded consensus metric tiles (humidity, wind + gusts, precipitation chance, cloud cover, pressure, dew point, UV when reported) and per-provider cloud cover.
 - Deterministic fallback summaries are labelled "Rule-based summary" when the backend LLM is unavailable.
 
 ---

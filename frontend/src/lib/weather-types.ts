@@ -21,7 +21,10 @@ export interface WeatherObservation {
   wind_speed: number; // m/s
   wind_dir: number;
   visibility: number; // km
-  uv_index: number;
+  wind_gust?: number; // m/s
+  cloud_cover?: number; // percent
+  dew_point?: number; // °C
+  uv_index?: number | null;
   // null when the provider/endpoint does not expose a real probability.
   precip_prob: number | null;
   precip_prob_is_binary?: boolean;
@@ -40,6 +43,11 @@ export interface ConsensusResult {
   temp_std_dev: number;
   humidity: number;
   wind_speed: number;
+  wind_gust?: number;
+  cloud_cover?: number;
+  dew_point?: number;
+  pressure?: number;
+  uv_index?: number;
   precip_prob?: number; // omitted when no provider reports a real value
   condition: WeatherCondition;
   is_day: boolean; // majority vote, defaults true when no provider reports one

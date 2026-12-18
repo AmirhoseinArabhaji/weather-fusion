@@ -205,10 +205,50 @@ button {
   line-height: 1.45;
 }
 
+.wf-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 8px;
+  margin: 18px 0 0;
+  padding: 0;
+}
+
+.wf-metric {
+  background: oklch(1 0 0 / 0.08);
+  border: 1px solid oklch(1 0 0 / 0.12);
+  border-radius: 12px;
+  padding: 9px 11px;
+  min-width: 0;
+}
+
+.wf-metric dt {
+  font-family: var(--font-jetbrains-mono), 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  line-height: 1.1;
+}
+
+.wf-metric dd {
+  margin: 5px 0 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.wf-metric dd span {
+  display: block;
+  font-family: var(--font-jetbrains-mono), 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 400;
+  margin-top: 2px;
+}
+
 .wf-confidence-grid {
   display: flex;
   gap: 11px;
-  margin-top: 26px;
+  margin-top: 18px;
 }
 
 .wf-section-card {
@@ -454,6 +494,9 @@ button {
   .wf-hero-icon-box {
     max-width: 90px;
     border-radius: 24px;
+  }
+  .wf-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .wf-confidence-grid {
     flex-wrap: wrap;
