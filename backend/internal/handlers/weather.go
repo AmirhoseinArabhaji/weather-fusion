@@ -43,23 +43,25 @@ var errLocationNotFound = errors.New("location not found")
 
 // WeatherHandler streams weather data fanned out across all configured providers.
 type WeatherHandler struct {
-	providers []providers.WeatherProvider
-	llm       llm.LLMService
-	geocoder  geocoding.LocationSearch
-	cache     cache.Cache
-	cfg       *config.Config
-	log       *slog.Logger
+	providers  []providers.WeatherProvider
+	llm        llm.LLMService
+	geocoder   geocoding.LocationSearch
+	cache      cache.Cache
+	cfg        *config.Config
+	log        *slog.Logger
+	metaClient *http.Client
 }
 
 // NewWeatherHandler creates a WeatherHandler.
 func NewWeatherHandler(provs []providers.WeatherProvider, llmService llm.LLMService, geocoder geocoding.LocationSearch, cacheClient cache.Cache, cfg *config.Config, log *slog.Logger) *WeatherHandler {
 	return &WeatherHandler{
-		providers: provs,
-		llm:       llmService,
-		geocoder:  geocoder,
-		cache:     cacheClient,
-		cfg:       cfg,
-		log:       log.With("handler", "weather"),
+		providers:  provs,
+		llm:        llmService,
+		geocoder:   geocoder,
+		cache:      cacheClient,
+		cfg:        cfg,
+		log:        log.With("handler", "weather"),
+		metaClient: &http.Client{Timeout: 3 * time.Second},
 	}
 }
 
@@ -76,6 +78,7 @@ type providerEvent struct {
 // through unchanged.
 func (h *WeatherHandler) resolveRequest(ctx context.Context, req *models.WeatherRequest) (geocoding.LocationMatch, error) {
 	if req.HasCoordinates() {
+		h.enrichLocationMeta(ctx, req)
 		return geocoding.LocationMatch{
 			Name: req.City,
 			Lat:  req.LatVal(),
@@ -90,6 +93,7 @@ func (h *WeatherHandler) resolveRequest(ctx context.Context, req *models.Weather
 			if json.Unmarshal([]byte(raw), &m) == nil && m.Name != "" {
 				lat, lon := m.Lat, m.Lon
 				req.Lat, req.Lon, req.City = &lat, &lon, m.Name
+				h.enrichLocationMeta(ctx, req)
 				return m, nil
 			}
 		} else if err != cache.ErrCacheMiss {
@@ -117,6 +121,7 @@ func (h *WeatherHandler) resolveRequest(ctx context.Context, req *models.Weather
 	}
 	lat, lon := m.Lat, m.Lon
 	req.Lat, req.Lon, req.City = &lat, &lon, m.Name
+	h.enrichLocationMeta(ctx, req)
 	return m, nil
 }
 
@@ -298,6 +303,9 @@ func (h *WeatherHandler) Current(c *gin.Context) {
 	}
 	if resultMetric.Location.Country == "" {
 		resultMetric.Location.Country = match.Country
+	}
+	if resultMetric.Location.Timezone == "" {
+		resultMetric.Location.Timezone = req.Timezone
 	}
 	if resultMetric.Location.Latitude == 0 && resultMetric.Location.Longitude == 0 && req.HasCoordinates() {
 		resultMetric.Location.Latitude = req.LatVal()

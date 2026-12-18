@@ -22,6 +22,15 @@ func TestMapCondition(t *testing.T) {
 	if mapCondition(0, "Drizzle") != models.ConditionRain {
 		t.Errorf("expected rain for drizzle")
 	}
+	if mapCondition(511, "Rain") != models.ConditionSleet {
+		t.Errorf("expected freezing rain 511 -> sleet")
+	}
+	if mapCondition(615, "Snow") != models.ConditionSleet {
+		t.Errorf("expected rain+snow 615 -> sleet")
+	}
+	if mapCondition(781, "Tornado") != models.ConditionUnknown {
+		t.Errorf("expected tornado to be excluded from fog condition")
+	}
 }
 
 func TestBuildURLsPreferCoordinatesAndMetric(t *testing.T) {
@@ -62,7 +71,8 @@ func TestFetchCurrentAndForecastMapping(t *testing.T) {
 				"coord":      map[string]any{"lat": 51.5, "lon": -0.1},
 				"weather":    []map[string]any{{"id": 800, "main": "Clear", "description": "clear sky", "icon": "01d"}},
 				"main":       map[string]any{"temp": 20.5, "feels_like": 19.5, "pressure": 1010, "humidity": 55},
-				"wind":       map[string]any{"speed": 4.5, "deg": 180},
+				"wind":       map[string]any{"speed": 4.5, "deg": 180, "gust": 8.2},
+				"clouds":     map[string]any{"all": 40.0},
 				"visibility": 10000, "dt": 1788000000, "sys": map[string]any{"country": "GB"}, "name": "London",
 			})
 		case "/forecast":
@@ -90,6 +100,9 @@ func TestFetchCurrentAndForecastMapping(t *testing.T) {
 	if obs.Temperature != 20.5 || !obs.HasFeelsLike || obs.PrecipProb != nil || obs.Visibility != 10 {
 		t.Errorf("unexpected observation: %+v", obs)
 	}
+	if obs.WindGust == nil || *obs.WindGust != 8.2 || obs.CloudCover == nil || *obs.CloudCover != 40 {
+		t.Errorf("expected gust/cloud mapped: %+v", obs)
+	}
 	if obs.Condition != models.ConditionClear || obs.IsDay == nil || !*obs.IsDay {
 		t.Errorf("unexpected condition/day: %+v", obs)
 	}
@@ -104,6 +117,12 @@ func TestFetchCurrentAndForecastMapping(t *testing.T) {
 	d := fc.Days[0]
 	if d.TempMin != 4 || d.TempMax != 6 || d.PrecipProb != 0.4 || d.Condition != models.ConditionSleet {
 		t.Errorf("unexpected grouped day: %+v", d)
+	}
+	if d.WindSpeed != 5.0 {
+		t.Errorf("expected daily max wind speed 5.0, got %v", d.WindSpeed)
+	}
+	if d.LocalDate != "2026-08-29" {
+		t.Errorf("expected LocalDate 2026-08-29, got %q", d.LocalDate)
 	}
 	wantDate := time.Date(2026, 8, 28, 23, 0, 0, 0, time.UTC) // local midnight at +01:00 for epoch 1788000000
 	if !d.Date.Equal(wantDate) {

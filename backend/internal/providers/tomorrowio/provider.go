@@ -50,15 +50,19 @@ type realtimeResponse struct {
 }
 
 type realtimeValues struct {
-	Temperature              float64 `json:"temperature"`
-	TemperatureApparent      float64 `json:"temperatureApparent"`
-	Humidity                 float64 `json:"humidity"`
-	PressureSeaLevel         float64 `json:"pressureSeaLevel"`
-	WindSpeed                float64 `json:"windSpeed"`
-	WindDirection            float64 `json:"windDirection"`
-	Visibility               float64 `json:"visibility"`
-	PrecipitationProbability float64 `json:"precipitationProbability"`
-	WeatherCode              int     `json:"weatherCode"`
+	Temperature              float64  `json:"temperature"`
+	TemperatureApparent      float64  `json:"temperatureApparent"`
+	Humidity                 float64  `json:"humidity"`
+	PressureSeaLevel         float64  `json:"pressureSeaLevel"`
+	WindSpeed                float64  `json:"windSpeed"`
+	WindGust                 *float64 `json:"windGust"`
+	WindDirection            float64  `json:"windDirection"`
+	Visibility               float64  `json:"visibility"`
+	CloudCover               *float64 `json:"cloudCover"`
+	DewPoint                 *float64 `json:"dewPoint"`
+	UVIndex                  *float64 `json:"uvIndex"`
+	PrecipitationProbability float64  `json:"precipitationProbability"`
+	WeatherCode              int      `json:"weatherCode"`
 }
 
 func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) (*models.WeatherObservation, error) {
@@ -85,6 +89,7 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 			City:      req.City,
 			Latitude:  parsed.Location.Lat,
 			Longitude: parsed.Location.Lon,
+			Timezone:  req.Timezone,
 		},
 		Provider:     providerName,
 		Temperature:  v.Temperature,
@@ -94,7 +99,11 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 		Pressure:     v.PressureSeaLevel,
 		WindSpeed:    v.WindSpeed,
 		WindDir:      int(v.WindDirection),
+		WindGust:     v.WindGust,
+		CloudCover:   v.CloudCover,
+		DewPoint:     v.DewPoint,
 		Visibility:   v.Visibility,
+		UVIndex:      v.UVIndex,
 		PrecipProb:   providers.FloatPtr(v.PrecipitationProbability / 100),
 		Condition:    mapWeatherCode(v.WeatherCode),
 		Description:  describeWeatherCode(v.WeatherCode),
@@ -114,12 +123,17 @@ type forecastResponse struct {
 type dailyEntry struct {
 	Time   string `json:"time"`
 	Values struct {
-		TemperatureMin              float64 `json:"temperatureMin"`
-		TemperatureMax              float64 `json:"temperatureMax"`
-		HumidityAvg                 float64 `json:"humidityAvg"`
-		WindSpeedAvg                float64 `json:"windSpeedAvg"`
-		PrecipitationProbabilityAvg float64 `json:"precipitationProbabilityAvg"`
-		WeatherCodeMax              int     `json:"weatherCodeMax"`
+		TemperatureMin              float64  `json:"temperatureMin"`
+		TemperatureMax              float64  `json:"temperatureMax"`
+		HumidityAvg                 float64  `json:"humidityAvg"`
+		WindSpeedAvg                float64  `json:"windSpeedAvg"`
+		WindSpeedMax                *float64 `json:"windSpeedMax"`
+		WindGustMax                 *float64 `json:"windGustMax"`
+		CloudCoverAvg               *float64 `json:"cloudCoverAvg"`
+		UVIndexMax                  *float64 `json:"uvIndexMax"`
+		PrecipitationProbabilityAvg float64  `json:"precipitationProbabilityAvg"`
+		PrecipitationProbabilityMax *float64 `json:"precipitationProbabilityMax"`
+		WeatherCodeMax              int      `json:"weatherCodeMax"`
 	} `json:"values"`
 }
 
@@ -140,24 +154,42 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 		entries = entries[:req.Days]
 	}
 
+	loc := time.UTC
+	if req.Timezone != "" {
+		if l, err := time.LoadLocation(req.Timezone); err == nil {
+			loc = l
+		}
+	}
 	forecast := &models.ProviderForecast{
-		Location:    models.Location{City: req.City},
+		Location:    models.Location{City: req.City, Timezone: req.Timezone},
 		Provider:    providerName,
 		RawResponse: raw,
 		FetchedAt:   time.Now().UTC(),
 	}
 	for _, d := range entries {
-		date, err := time.Parse(time.RFC3339, d.Time)
+		t, err := time.Parse(time.RFC3339, d.Time)
 		if err != nil {
 			continue
 		}
+		local := t.In(loc)
+		localDate := local.Format("2006-01-02")
+		localMidnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc).UTC()
+		windSpeed := d.Values.WindSpeedAvg
+		if d.Values.WindSpeedMax != nil {
+			windSpeed = *d.Values.WindSpeedMax
+		}
+		prob := d.Values.PrecipitationProbabilityAvg / 100
+		if d.Values.PrecipitationProbabilityMax != nil {
+			prob = *d.Values.PrecipitationProbabilityMax / 100
+		}
 		forecast.Days = append(forecast.Days, models.DailyForecast{
-			Date:        date,
+			Date:        localMidnight,
+			LocalDate:   localDate,
 			TempMin:     d.Values.TemperatureMin,
 			TempMax:     d.Values.TemperatureMax,
 			Humidity:    int(d.Values.HumidityAvg),
-			WindSpeed:   d.Values.WindSpeedAvg,
-			PrecipProb:  d.Values.PrecipitationProbabilityAvg / 100,
+			WindSpeed:   windSpeed,
+			PrecipProb:  prob,
 			Condition:   mapWeatherCode(d.Values.WeatherCodeMax),
 			Description: describeWeatherCode(d.Values.WeatherCodeMax),
 		})
@@ -195,7 +227,7 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 	}
 
 	hourly := &models.ProviderHourlyForecast{
-		Location:    models.Location{City: req.City},
+		Location:    models.Location{City: req.City, Timezone: req.Timezone},
 		Provider:    providerName,
 		RawResponse: raw,
 		FetchedAt:   time.Now().UTC(),

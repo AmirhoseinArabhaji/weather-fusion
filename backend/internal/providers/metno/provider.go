@@ -54,60 +54,96 @@ type timeseriesEntry struct {
 		Instant struct {
 			Details instantDetails `json:"details"`
 		} `json:"instant"`
-		Next1Hours *periodForecast `json:"next_1_hours"`
-		Next6Hours *periodForecast `json:"next_6_hours"`
+		Next1Hours  *periodForecast `json:"next_1_hours"`
+		Next6Hours  *periodForecast `json:"next_6_hours"`
+		Next12Hours *periodForecast `json:"next_12_hours"`
 	} `json:"data"`
 }
 
 type instantDetails struct {
-	AirTemperature        float64 `json:"air_temperature"`
-	RelativeHumidity      float64 `json:"relative_humidity"`
-	WindSpeed             float64 `json:"wind_speed"`
-	WindFromDirection     float64 `json:"wind_from_direction"`
-	AirPressureAtSeaLevel float64 `json:"air_pressure_at_sea_level"`
-	CloudAreaFraction     float64 `json:"cloud_area_fraction"`
+	AirTemperature         float64  `json:"air_temperature"`
+	ApparentAirTemperature *float64 `json:"apparent_air_temperature"`
+	RelativeHumidity       float64  `json:"relative_humidity"`
+	WindSpeed              float64  `json:"wind_speed"`
+	WindSpeedOfGust        *float64 `json:"wind_speed_of_gust"`
+	WindFromDirection      float64  `json:"wind_from_direction"`
+	AirPressureAtSeaLevel  float64  `json:"air_pressure_at_sea_level"`
+	CloudAreaFraction      float64  `json:"cloud_area_fraction"`
+	DewPointTemperature    *float64 `json:"dew_point_temperature"`
 }
 
 type periodForecast struct {
 	Summary struct {
-		SymbolCode string `json:"symbol_code"`
+		SymbolCode       string `json:"symbol_code"`
+		SymbolConfidence string `json:"symbol_confidence"`
 	} `json:"summary"`
 	Details struct {
-		PrecipitationAmount float64 `json:"precipitation_amount"`
+		PrecipitationAmount        float64  `json:"precipitation_amount"`
+		PrecipitationAmountMin     *float64 `json:"precipitation_amount_min"`
+		PrecipitationAmountMax     *float64 `json:"precipitation_amount_max"`
+		ProbabilityOfPrecipitation *float64 `json:"probability_of_precipitation"`
+		ProbabilityOfThunder       *float64 `json:"probability_of_thunder"`
+		AirTemperatureMax          *float64 `json:"air_temperature_max"`
+		AirTemperatureMin          *float64 `json:"air_temperature_min"`
 	} `json:"details"`
 }
 
 // symbolCode returns whichever period summary is present, preferring the
 // shortest window (most specific to "now").
 func (e timeseriesEntry) symbolCode() string {
-	if e.Data.Next1Hours != nil {
-		return e.Data.Next1Hours.Summary.SymbolCode
-	}
-	if e.Data.Next6Hours != nil {
-		return e.Data.Next6Hours.Summary.SymbolCode
+	for _, p := range []*periodForecast{e.Data.Next1Hours, e.Data.Next6Hours, e.Data.Next12Hours} {
+		if p != nil && p.Summary.SymbolCode != "" {
+			return p.Summary.SymbolCode
+		}
 	}
 	return ""
 }
 
-// precipAmount and precipProb are a heuristic: Locationforecast's compact
-// format doesn't expose a real chance-of-precipitation percentage, only an
-// mm amount for the next window. Treat "any amount forecast" as 100% and
-// "none" as 0% rather than inventing a fake in-between number.
+// precipAmount returns the forecast precipitation for the shortest available
+// window (mm).
 func (e timeseriesEntry) precipAmount() float64 {
-	if e.Data.Next1Hours != nil {
-		return e.Data.Next1Hours.Details.PrecipitationAmount
-	}
-	if e.Data.Next6Hours != nil {
-		return e.Data.Next6Hours.Details.PrecipitationAmount
+	for _, p := range []*periodForecast{e.Data.Next1Hours, e.Data.Next6Hours, e.Data.Next12Hours} {
+		if p != nil {
+			return p.Details.PrecipitationAmount
+		}
 	}
 	return 0
 }
 
-func (e timeseriesEntry) precipProb() *float64 {
-	if e.precipAmount() > 0 {
-		return providers.FloatPtr(1)
+// probOfPrecip returns the provider-reported precipitation probability (0-1)
+// from the shortest available period, when present. The complete endpoint
+// exposes real probabilities; compact-style responses fall back to ok=false.
+func (e timeseriesEntry) probOfPrecip() (float64, bool) {
+	for _, p := range []*periodForecast{e.Data.Next1Hours, e.Data.Next6Hours, e.Data.Next12Hours} {
+		if p != nil && p.Details.ProbabilityOfPrecipitation != nil {
+			return *p.Details.ProbabilityOfPrecipitation / 100, true
+		}
 	}
-	return providers.FloatPtr(0)
+	return 0, false
+}
+
+// maxProb returns the highest reported precipitation probability across the
+// available periods (used for daily precipitation probability aggregation).
+func (e timeseriesEntry) maxProb() (float64, bool) {
+	var best float64
+	var ok bool
+	for _, p := range []*periodForecast{e.Data.Next1Hours, e.Data.Next6Hours, e.Data.Next12Hours} {
+		if p != nil && p.Details.ProbabilityOfPrecipitation != nil {
+			v := *p.Details.ProbabilityOfPrecipitation / 100
+			if !ok || v > best {
+				best, ok = v, true
+			}
+		}
+	}
+	return best, ok
+}
+
+// probPtr returns a pointer to the real probability when present.
+func (e timeseriesEntry) probPtr() *float64 {
+	if p, ok := e.probOfPrecip(); ok {
+		return providers.FloatPtr(p)
+	}
+	return nil
 }
 
 func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) (*models.WeatherObservation, error) {
@@ -116,7 +152,7 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 		return nil, fmt.Errorf("metno: %w", err)
 	}
 
-	raw, err := p.get(ctx, p.buildURL(lat, lon))
+	raw, err := p.get(ctx, p.buildURL(lat, lon, req.Elevation))
 	if err != nil {
 		return nil, fmt.Errorf("metno: fetch current: %w", err)
 	}
@@ -136,43 +172,49 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 		observedAt = time.Now().UTC()
 	}
 
+	feelsLike := d.AirTemperature
+	hasFeelsLike := false
+	if d.ApparentAirTemperature != nil {
+		feelsLike = *d.ApparentAirTemperature
+		hasFeelsLike = true
+	}
+
 	return &models.WeatherObservation{
 		Location: models.Location{
 			City:      city,
 			Latitude:  lat,
 			Longitude: lon,
 		},
-		Provider:           providerName,
-		Temperature:        d.AirTemperature,
-		FeelsLike:          d.AirTemperature, // no apparent temperature; HasFeelsLike=false excludes it from consensus
-		HasFeelsLike:       false,
-		Humidity:           int(d.RelativeHumidity),
-		Pressure:           d.AirPressureAtSeaLevel,
-		WindSpeed:          d.WindSpeed,
-		WindDir:            int(d.WindFromDirection),
-		PrecipProb:         entry.precipProb(),
-		PrecipProbIsBinary: true,
-		Condition:          mapSymbolCode(entry.symbolCode()),
-		IsDay:              symbolIsDay(entry.symbolCode()),
-		Description:        describeSymbolCode(entry.symbolCode()),
-		RawResponse:        raw,
-		ObservedAt:         observedAt,
-		FetchedAt:          time.Now().UTC(),
+		Provider:     providerName,
+		Temperature:  d.AirTemperature,
+		FeelsLike:    feelsLike,
+		HasFeelsLike: hasFeelsLike,
+		Humidity:     int(d.RelativeHumidity),
+		Pressure:     d.AirPressureAtSeaLevel,
+		WindSpeed:    d.WindSpeed,
+		WindDir:      int(d.WindFromDirection),
+		WindGust:     d.WindSpeedOfGust,
+		CloudCover:   providers.FloatPtr(d.CloudAreaFraction),
+		DewPoint:     d.DewPointTemperature,
+		PrecipProb:   entry.probPtr(),
+		Condition:    mapSymbolCode(entry.symbolCode()),
+		IsDay:        symbolIsDay(entry.symbolCode()),
+		Description:  describeSymbolCode(entry.symbolCode()),
+		RawResponse:  raw,
+		ObservedAt:   observedAt,
+		FetchedAt:    time.Now().UTC(),
 	}, nil
 }
 
-// FetchForecast derives a daily forecast by grouping the timeseries by UTC
-// calendar date — Locationforecast has no separate daily endpoint. Known
-// gap shared with tomorrow.io/weatherapi in MergeDaily: the response
-// carries no UTC offset, so days are bucketed on UTC dates rather than the
-// location's local calendar day.
+// FetchForecast derives a daily forecast by grouping the complete timeseries
+// by local calendar date (using the resolved request timezone when known).
 func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest) (*models.ProviderForecast, error) {
 	lat, lon, city, err := p.resolveLocation(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("metno: %w", err)
 	}
 
-	raw, err := p.get(ctx, p.buildURL(lat, lon))
+	raw, err := p.get(ctx, p.buildURL(lat, lon, req.Elevation))
 	if err != nil {
 		return nil, fmt.Errorf("metno: fetch forecast: %w", err)
 	}
@@ -182,12 +224,22 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 		return nil, fmt.Errorf("metno: decode forecast response: %w", err)
 	}
 
+	loc := time.UTC
+	if req.Timezone != "" {
+		if l, err := time.LoadLocation(req.Timezone); err == nil {
+			loc = l
+		}
+	}
+
 	type dayAccum struct {
 		date              time.Time
+		localDate         string
 		tempMin, tempMax  float64
+		windMax           float64
 		humiditySum       float64
-		windSum           float64
 		precipSum         float64
+		precipProbMax     float64
+		hasProb           bool
 		count             int
 		noonSymbol        string
 		noonDistanceHours float64
@@ -200,26 +252,53 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 		if err != nil {
 			continue
 		}
-		key := t.Format("2006-01-02")
+		local := t.In(loc)
+		key := local.Format("2006-01-02")
+		d := e.Data.Instant.Details
 		acc, ok := days[key]
 		if !ok {
-			acc = &dayAccum{date: t.Truncate(24 * time.Hour), tempMin: e.Data.Instant.Details.AirTemperature, tempMax: e.Data.Instant.Details.AirTemperature, noonDistanceHours: 999}
+			localMidnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+			acc = &dayAccum{
+				date:              localMidnight.UTC(),
+				localDate:         key,
+				tempMin:           d.AirTemperature,
+				tempMax:           d.AirTemperature,
+				windMax:           d.WindSpeed,
+				noonDistanceHours: 999,
+			}
 			days[key] = acc
 			order = append(order, key)
 		}
-		temp := e.Data.Instant.Details.AirTemperature
-		if temp < acc.tempMin {
-			acc.tempMin = temp
+		if d.AirTemperature < acc.tempMin {
+			acc.tempMin = d.AirTemperature
 		}
-		if temp > acc.tempMax {
-			acc.tempMax = temp
+		if d.AirTemperature > acc.tempMax {
+			acc.tempMax = d.AirTemperature
 		}
-		acc.humiditySum += e.Data.Instant.Details.RelativeHumidity
-		acc.windSum += e.Data.Instant.Details.WindSpeed
+		// The complete endpoint includes 6-hour min/max temperatures; use them
+		// so sparse medium-range entries don't miss daily extremes.
+		if e.Data.Next6Hours != nil {
+			if mx := e.Data.Next6Hours.Details.AirTemperatureMax; mx != nil && *mx > acc.tempMax {
+				acc.tempMax = *mx
+			}
+			if mn := e.Data.Next6Hours.Details.AirTemperatureMin; mn != nil && *mn < acc.tempMin {
+				acc.tempMin = *mn
+			}
+		}
+		if d.WindSpeed > acc.windMax {
+			acc.windMax = d.WindSpeed
+		}
+		acc.humiditySum += d.RelativeHumidity
 		acc.precipSum += e.precipAmount()
+		if prob, ok := e.maxProb(); ok {
+			acc.hasProb = true
+			if prob > acc.precipProbMax {
+				acc.precipProbMax = prob
+			}
+		}
 		acc.count++
 
-		distFromNoon := absFloat(float64(t.Hour()) - 12)
+		distFromNoon := absFloat(float64(local.Hour()) - 12)
 		if code := e.symbolCode(); code != "" && distFromNoon < acc.noonDistanceHours {
 			acc.noonSymbol = code
 			acc.noonDistanceHours = distFromNoon
@@ -231,22 +310,36 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 		order = order[:req.Days]
 	}
 
+	anyProb := false
+	for _, key := range order {
+		if days[key].hasProb {
+			anyProb = true
+			break
+		}
+	}
 	forecast := &models.ProviderForecast{
 		Location:           models.Location{City: city},
 		Provider:           providerName,
 		RawResponse:        raw,
 		FetchedAt:          time.Now().UTC(),
-		PrecipProbIsBinary: true,
+		PrecipProbIsBinary: !anyProb,
 	}
 	for _, key := range order {
 		acc := days[key]
+		precipProb := acc.precipProbMax
+		if !anyProb {
+			precipProb = boolToProb(acc.precipSum > 0)
+		} else if !acc.hasProb {
+			precipProb = boolToProb(acc.precipSum > 0)
+		}
 		forecast.Days = append(forecast.Days, models.DailyForecast{
 			Date:        acc.date,
+			LocalDate:   acc.localDate,
 			TempMin:     acc.tempMin,
 			TempMax:     acc.tempMax,
 			Humidity:    int(acc.humiditySum / float64(acc.count)),
-			WindSpeed:   acc.windSum / float64(acc.count),
-			PrecipProb:  boolToProb(acc.precipSum > 0),
+			WindSpeed:   acc.windMax,
+			PrecipProb:  precipProb,
 			Condition:   mapSymbolCode(acc.noonSymbol),
 			Description: describeSymbolCode(acc.noonSymbol),
 		})
@@ -260,7 +353,7 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 		return nil, fmt.Errorf("metno: %w", err)
 	}
 
-	raw, err := p.get(ctx, p.buildURL(lat, lon))
+	raw, err := p.get(ctx, p.buildURL(lat, lon, req.Elevation))
 	if err != nil {
 		return nil, fmt.Errorf("metno: fetch hourly: %w", err)
 	}
@@ -270,22 +363,33 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 		return nil, fmt.Errorf("metno: decode hourly response: %w", err)
 	}
 
+	anyProb := false
+	for _, e := range parsed.Properties.Timeseries {
+		if _, ok := e.probOfPrecip(); ok {
+			anyProb = true
+			break
+		}
+	}
 	hourly := &models.ProviderHourlyForecast{
 		Location:           models.Location{City: city},
 		Provider:           providerName,
 		RawResponse:        raw,
 		FetchedAt:          time.Now().UTC(),
-		PrecipProbIsBinary: true,
+		PrecipProbIsBinary: !anyProb,
 	}
 	for _, e := range parsed.Properties.Timeseries {
 		t, err := time.Parse(time.RFC3339, e.Time)
 		if err != nil {
 			continue
 		}
+		prob, ok := e.probOfPrecip()
+		if !ok {
+			prob = boolToProb(e.precipAmount() > 0)
+		}
 		hourly.Hours = append(hourly.Hours, models.HourlyForecast{
 			Time:        t,
 			Temperature: e.Data.Instant.Details.AirTemperature,
-			PrecipProb:  *e.precipProb(),
+			PrecipProb:  prob,
 			Condition:   mapSymbolCode(e.symbolCode()),
 			Description: describeSymbolCode(e.symbolCode()),
 		})
@@ -310,11 +414,14 @@ func (p *Provider) resolveLocation(ctx context.Context, req models.WeatherReques
 	return r.Lat, r.Lon, r.Name, nil
 }
 
-func (p *Provider) buildURL(lat, lon float64) string {
+func (p *Provider) buildURL(lat, lon float64, altitude *float64) string {
 	params := url.Values{}
 	params.Set("lat", fmt.Sprintf("%.4f", lat))
 	params.Set("lon", fmt.Sprintf("%.4f", lon))
-	return fmt.Sprintf("%s/compact?%s", p.baseURL, params.Encode())
+	if altitude != nil {
+		params.Set("altitude", fmt.Sprintf("%.0f", *altitude))
+	}
+	return fmt.Sprintf("%s/complete?%s", p.baseURL, params.Encode())
 }
 
 // get performs a GET request and returns the raw response body, treating any

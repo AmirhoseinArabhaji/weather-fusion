@@ -36,6 +36,7 @@ func TestFetchCurrentMapsPrecipAndFeelsLike(t *testing.T) {
 				"values": map[string]any{
 					"temperature": 21.0, "temperatureApparent": 22.0, "humidity": 50.0,
 					"pressureSeaLevel": 1015.0, "windSpeed": 3.0, "windDirection": 90.0,
+					"windGust": 6.5, "cloudCover": 35.0, "dewPoint": 10.0, "uvIndex": 4.0,
 					"visibility": 16.0, "precipitationProbability": 40.0, "weatherCode": 1000,
 				},
 			},
@@ -55,6 +56,50 @@ func TestFetchCurrentMapsPrecipAndFeelsLike(t *testing.T) {
 	}
 	if obs.PrecipProb == nil || *obs.PrecipProb != 0.4 {
 		t.Errorf("expected real precipitation probability 0.4, got %v", obs.PrecipProb)
+	}
+	if obs.WindGust == nil || *obs.WindGust != 6.5 || obs.CloudCover == nil || *obs.CloudCover != 35 || obs.DewPoint == nil || *obs.DewPoint != 10 || obs.UVIndex == nil || *obs.UVIndex != 4 {
+		t.Errorf("expected gust/cloud/dew/uv mapped: %+v", obs)
+	}
+}
+
+func TestFetchForecastUsesMaxProbabilityAndLocalDates(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timelines": map[string]any{
+				"daily": []map[string]any{{
+					"time": "2026-09-07T00:00:00Z",
+					"values": map[string]any{
+						"temperatureMin": 12.0, "temperatureMax": 24.0, "humidityAvg": 55.0,
+						"windSpeedAvg": 4.0, "windSpeedMax": 8.5, "precipitationProbabilityAvg": 10.0,
+						"precipitationProbabilityMax": 75.0, "weatherCodeMax": 1000,
+					},
+				}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	p := &Provider{apiKey: "k", baseURL: srv.URL, client: srv.Client()}
+	lat, lon := 10.0, 20.0
+	fc, err := p.FetchForecast(context.Background(), models.WeatherRequest{Lat: &lat, Lon: &lon, Timezone: "Europe/Rome", Days: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fc.Days) != 1 {
+		t.Fatalf("expected 1 day, got %d", len(fc.Days))
+	}
+	day := fc.Days[0]
+	if day.PrecipProb != 0.75 {
+		t.Errorf("expected max precipitation probability 0.75, got %v", day.PrecipProb)
+	}
+	if day.WindSpeed != 8.5 {
+		t.Errorf("expected max wind speed 8.5, got %v", day.WindSpeed)
+	}
+	if day.LocalDate != "2026-09-07" {
+		t.Errorf("expected LocalDate 2026-09-07, got %q", day.LocalDate)
+	}
+	if day.Date.UTC().Format("2006-01-02T15:04") != "2026-09-06T22:00" {
+		t.Errorf("expected Rome local midnight 2026-09-06T22:00Z, got %v", day.Date)
 	}
 }
 

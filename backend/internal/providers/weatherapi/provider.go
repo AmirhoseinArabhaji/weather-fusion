@@ -64,6 +64,10 @@ type currentResponse struct {
 		VisKm      float64 `json:"vis_km"`
 		VisMiles   float64 `json:"vis_miles"`
 		UV         float64 `json:"uv"`
+		GustKph    float64 `json:"gust_kph"`
+		Cloud      float64 `json:"cloud"`
+		DewpointC  float64 `json:"dewpoint_c"`
+		PrecipMm   float64 `json:"precip_mm"`
 	} `json:"current"`
 }
 
@@ -77,22 +81,32 @@ type apiError struct {
 // are ignored; day and hour cover our DailyForecast/HourlyForecast models).
 type forecastResponse struct {
 	Location struct {
-		Name string `json:"name"`
+		Name    string `json:"name"`
+		Region  string `json:"region"`
+		Country string `json:"country"`
+		TZID    string `json:"tz_id"`
 	} `json:"location"`
 	Forecast struct {
 		Forecastday []struct {
-			DateEpoch int64 `json:"date_epoch"`
+			Date      string `json:"date"`
+			DateEpoch int64  `json:"date_epoch"`
 			Day       struct {
 				MaxTempC        float64 `json:"maxtemp_c"`
 				MaxTempF        float64 `json:"maxtemp_f"`
 				MinTempC        float64 `json:"mintemp_c"`
 				MinTempF        float64 `json:"mintemp_f"`
+				AvgTempC        float64 `json:"avgtemp_c"`
 				AvgHumidity     float64 `json:"avghumidity"`
 				MaxWindKph      float64 `json:"maxwind_kph"`
 				MaxWindMph      float64 `json:"maxwind_mph"`
 				DailyChanceRain float64 `json:"daily_chance_of_rain"`
+				DailyChanceSnow float64 `json:"daily_chance_of_snow"`
+				TotalPrecipMm   float64 `json:"totalprecip_mm"`
+				TotalsnowCm     float64 `json:"totalsnow_cm"`
+				UV              float64 `json:"uv"`
 				Condition       struct {
 					Text string `json:"text"`
+					Code int    `json:"code"`
 				} `json:"condition"`
 			} `json:"day"`
 			Hour []struct {
@@ -100,8 +114,17 @@ type forecastResponse struct {
 				TempC        float64 `json:"temp_c"`
 				TempF        float64 `json:"temp_f"`
 				ChanceOfRain float64 `json:"chance_of_rain"`
+				ChanceOfSnow float64 `json:"chance_of_snow"`
+				Humidity     float64 `json:"humidity"`
+				Cloud        float64 `json:"cloud"`
+				FeelslikeC   float64 `json:"feelslike_c"`
+				DewpointC    float64 `json:"dewpoint_c"`
+				VisKm        float64 `json:"vis_km"`
+				GustKph      float64 `json:"gust_kph"`
+				UV           float64 `json:"uv"`
 				Condition    struct {
 					Text string `json:"text"`
+					Code int    `json:"code"`
 				} `json:"condition"`
 			} `json:"hour"`
 		} `json:"forecastday"`
@@ -142,10 +165,13 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 		Pressure:     parsed.Current.PressureMb,
 		WindSpeed:    windSpeed,
 		WindDir:      parsed.Current.WindDegree,
+		WindGust:     providers.FloatPtr(parsed.Current.GustKph / 3.6),
+		CloudCover:   providers.FloatPtr(parsed.Current.Cloud),
+		DewPoint:     providers.FloatPtr(parsed.Current.DewpointC),
 		Visibility:   visibility,
-		UVIndex:      parsed.Current.UV,
+		UVIndex:      providers.FloatPtr(parsed.Current.UV),
 		IsDay:        providers.BoolPtr(parsed.Current.IsDay == 1),
-		Condition:    mapCondition(parsed.Current.Condition.Text),
+		Condition:    mapCondition(parsed.Current.Condition.Code, parsed.Current.Condition.Text),
 		Description:  parsed.Current.Condition.Text,
 		RawResponse:  raw,
 		ObservedAt:   time.Unix(parsed.Current.LastUpdatedEpoch, 0).UTC(),
@@ -189,21 +215,42 @@ func (p *Provider) get(ctx context.Context, reqURL string) ([]byte, error) {
 	return body, nil
 }
 
-// mapCondition normalises WeatherAPI's free-text condition into our shared
-// WeatherCondition enum. Keyword-based since the numeric condition codes
-// aren't documented in full.
-func mapCondition(text string) models.WeatherCondition {
+// mapCondition normalises WeatherAPI's condition code (with text fallback)
+// into our shared WeatherCondition enum. Code groups come from the published
+// 60-code condition table.
+func mapCondition(code int, text string) models.WeatherCondition {
+	switch {
+	case code == 1000:
+		return models.ConditionClear
+	case code >= 1003 && code <= 1009:
+		return models.ConditionCloudy
+	case code >= 1012 && code <= 1048:
+		return models.ConditionFog // haze/dust/smoke/smog/mist/fog groups
+	case code == 1087 || (code >= 1273 && code <= 1282):
+		return models.ConditionThunder
+	case code == 1069 || code == 1072 || (code >= 1168 && code <= 1171) ||
+		(code >= 1198 && code <= 1207) || code == 1237 ||
+		(code >= 1249 && code <= 1252) || (code >= 1261 && code <= 1264):
+		return models.ConditionSleet // freezing drizzle/rain, sleet, ice pellets
+	case code == 1066 || code == 1114 || code == 1117 || (code >= 1210 && code <= 1225) ||
+		(code >= 1255 && code <= 1258):
+		return models.ConditionSnow
+	case code == 1063 || (code >= 1150 && code <= 1195) || (code >= 1240 && code <= 1246):
+		return models.ConditionRain
+	}
 	t := strings.ToLower(text)
 	switch {
 	case strings.Contains(t, "thunder"):
 		return models.ConditionThunder
-	case strings.Contains(t, "sleet"), strings.Contains(t, "ice"), strings.Contains(t, "blizzard"):
+	case strings.Contains(t, "freez"), strings.Contains(t, "sleet"), strings.Contains(t, "ice"):
 		return models.ConditionSleet
-	case strings.Contains(t, "snow"):
+	case strings.Contains(t, "blizzard"), strings.Contains(t, "snow"):
 		return models.ConditionSnow
 	case strings.Contains(t, "rain"), strings.Contains(t, "drizzle"), strings.Contains(t, "shower"):
 		return models.ConditionRain
-	case strings.Contains(t, "fog"), strings.Contains(t, "mist"), strings.Contains(t, "haze"):
+	case strings.Contains(t, "fog"), strings.Contains(t, "mist"), strings.Contains(t, "haze"),
+		strings.Contains(t, "smoke"), strings.Contains(t, "smog"), strings.Contains(t, "dust"),
+		strings.Contains(t, "sand"):
 		return models.ConditionFog
 	case strings.Contains(t, "overcast"), strings.Contains(t, "cloud"):
 		return models.ConditionCloudy
@@ -236,22 +283,45 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 // buildProviderForecast maps a parsed forecastResponse (shared by /forecast.json
 // and /future.json) into our domain model in canonical metric units.
 func buildProviderForecast(parsed forecastResponse, raw []byte) *models.ProviderForecast {
+	loc := time.UTC
+	if parsed.Location.TZID != "" {
+		if l, err := time.LoadLocation(parsed.Location.TZID); err == nil {
+			loc = l
+		}
+	}
 	forecast := &models.ProviderForecast{
-		Location:    models.Location{City: parsed.Location.Name},
+		Location: models.Location{
+			City:     parsed.Location.Name,
+			Country:  parsed.Location.Country,
+			Timezone: parsed.Location.TZID,
+		},
 		Provider:    providerName,
 		RawResponse: raw,
 		FetchedAt:   time.Now().UTC(),
 	}
 	for _, fd := range parsed.Forecast.Forecastday {
 		tempMin, tempMax, windSpeed := fd.Day.MinTempC, fd.Day.MaxTempC, fd.Day.MaxWindKph/3.6
+		var date time.Time
+		localDate := fd.Date
+		if fd.Date != "" {
+			if parsedDate, err := time.ParseInLocation("2006-01-02", fd.Date, loc); err == nil {
+				date = parsedDate.UTC()
+			}
+		}
+		if date.IsZero() {
+			date = time.Unix(fd.DateEpoch, 0).UTC()
+			localDate = date.Format("2006-01-02")
+		}
+		chance := max(fd.Day.DailyChanceRain, fd.Day.DailyChanceSnow)
 		forecast.Days = append(forecast.Days, models.DailyForecast{
-			Date:        time.Unix(fd.DateEpoch, 0).UTC(),
+			Date:        date,
+			LocalDate:   localDate,
 			TempMin:     tempMin,
 			TempMax:     tempMax,
 			Humidity:    int(fd.Day.AvgHumidity),
 			WindSpeed:   windSpeed,
-			PrecipProb:  fd.Day.DailyChanceRain / 100,
-			Condition:   mapCondition(fd.Day.Condition.Text),
+			PrecipProb:  chance / 100,
+			Condition:   mapCondition(fd.Day.Condition.Code, fd.Day.Condition.Text),
 			Description: fd.Day.Condition.Text,
 		})
 	}
@@ -293,11 +363,12 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 	}
 	for _, fd := range parsed.Forecast.Forecastday {
 		for _, h := range fd.Hour {
+			chance := max(h.ChanceOfRain, h.ChanceOfSnow)
 			hourly.Hours = append(hourly.Hours, models.HourlyForecast{
 				Time:        time.Unix(h.TimeEpoch, 0).UTC(),
 				Temperature: h.TempC,
-				PrecipProb:  h.ChanceOfRain / 100,
-				Condition:   mapCondition(h.Condition.Text),
+				PrecipProb:  chance / 100,
+				Condition:   mapCondition(h.Condition.Code, h.Condition.Text),
 				Description: h.Condition.Text,
 			})
 		}
