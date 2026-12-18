@@ -55,7 +55,10 @@ export default function NewLookProviders({ t, rows, note, loading }: NewLookProv
               <tr style={{ color: t.text3 }}>
                 <th>Provider</th>
                 <th>Condition</th>
-                <th>Temp</th>
+                <th>
+                  Temp
+                  <span className="nl-th-hint">dot = coolest → warmest</span>
+                </th>
                 <th>Feels</th>
                 <th>Humidity</th>
                 <th>Cloud</th>
@@ -101,7 +104,7 @@ export default function NewLookProviders({ t, rows, note, loading }: NewLookProv
       )}
 
       <div className="nl-providers-foot" style={{ color: t.text3 }}>
-        Rain today = each provider&apos;s forecast probability for today. Temp marker shows each provider relative to the provider range.
+        Rain today = each provider&apos;s forecast probability for today. Temp dot shows each provider&apos;s position from coolest to warmest (not a control).
         {hasBinary && ' * Binary 0/100 estimate — excluded from agreement statistics.'}
       </div>
     </section>
