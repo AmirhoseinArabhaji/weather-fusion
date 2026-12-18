@@ -1,42 +1,38 @@
-.PHONY: dev-backend dev-frontend build test lint migrate-up migrate-down \
-        infra-up infra-down docker-build help
+.PHONY: dev-backend dev-frontend build test lint \
+        infra-up infra-down docker-build docker-up docker-down help
 
-dev-backend:
+dev-backend: ## Run backend with hot reload
 	$(MAKE) -C backend dev
 
-dev-frontend:
+dev-frontend: ## Run Next.js dev server
 	$(MAKE) -C frontend dev
 
-build:
+build: ## Build backend binary
 	$(MAKE) -C backend build
 
-test:
+test: ## Run backend and frontend tests
 	$(MAKE) -C backend test
+	$(MAKE) -C frontend test
 
-lint:
+lint: ## Run backend and frontend linters
 	$(MAKE) -C backend lint
+	$(MAKE) -C frontend lint
 
-migrate-up:
-	$(MAKE) -C backend migrate-up
+infra-up: ## Start Redis
+	docker compose up -d redis
 
-migrate-down:
-	$(MAKE) -C backend migrate-down
+infra-down: ## Stop Redis
+	docker compose stop redis
 
-infra-up:
-	docker compose up -d postgres redis
-
-infra-down:
-	docker compose stop postgres redis
-
-docker-build:
+docker-build: ## Build Docker images
 	docker compose build
 
-docker-up:
+docker-up: ## Start the full stack
 	docker compose up --build
 
-docker-down:
+docker-down: ## Stop the stack and remove volumes
 	docker compose down -v
 
-help:
+help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 	  | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -28,19 +27,16 @@ type Provider struct {
 	baseURL   string
 	userAgent string
 	client    *http.Client
-	log       *slog.Logger
 }
 
-// New creates a new MET Norway provider. apiKey is accepted for constructor
-// symmetry with the other providers but unused — MET Norway needs no key,
-// only an identifying User-Agent (required by their terms of service, or
-// requests get a 403).
-func New(apiKey, baseURL, userAgent string, log *slog.Logger) providers.WeatherProvider {
+// New creates a new MET Norway provider. MET Norway needs no key, only an
+// identifying User-Agent (required by their terms of service, or requests get
+// a 403).
+func New(baseURL, userAgent string) providers.WeatherProvider {
 	return &Provider{
 		baseURL:   baseURL,
 		userAgent: userAgent,
 		client:    providers.NewHTTPClient(),
-		log:       log.With("provider", providerName),
 	}
 }
 
@@ -107,11 +103,11 @@ func (e timeseriesEntry) precipAmount() float64 {
 	return 0
 }
 
-func (e timeseriesEntry) precipProb() float64 {
+func (e timeseriesEntry) precipProb() *float64 {
 	if e.precipAmount() > 0 {
-		return 1
+		return providers.FloatPtr(1)
 	}
-	return 0
+	return providers.FloatPtr(0)
 }
 
 func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) (*models.WeatherObservation, error) {
@@ -140,29 +136,28 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 		observedAt = time.Now().UTC()
 	}
 
-	temp := convertTemp(d.AirTemperature, req.Units)
-	wind := convertWind(d.WindSpeed, req.Units)
-
 	return &models.WeatherObservation{
 		Location: models.Location{
 			City:      city,
 			Latitude:  lat,
 			Longitude: lon,
 		},
-		Provider:    providerName,
-		Temperature: temp,
-		FeelsLike:   temp, // Locationforecast doesn't report an apparent temperature
-		Humidity:    int(d.RelativeHumidity),
-		Pressure:    d.AirPressureAtSeaLevel,
-		WindSpeed:   wind,
-		WindDir:     int(d.WindFromDirection),
-		PrecipProb:  entry.precipProb(),
-		Condition:   mapSymbolCode(entry.symbolCode()),
-		IsDay:       symbolIsDay(entry.symbolCode()),
-		Description: describeSymbolCode(entry.symbolCode()),
-		RawResponse: raw,
-		ObservedAt:  observedAt,
-		FetchedAt:   time.Now().UTC(),
+		Provider:           providerName,
+		Temperature:        d.AirTemperature,
+		FeelsLike:          d.AirTemperature, // no apparent temperature; HasFeelsLike=false excludes it from consensus
+		HasFeelsLike:       false,
+		Humidity:           int(d.RelativeHumidity),
+		Pressure:           d.AirPressureAtSeaLevel,
+		WindSpeed:          d.WindSpeed,
+		WindDir:            int(d.WindFromDirection),
+		PrecipProb:         entry.precipProb(),
+		PrecipProbIsBinary: true,
+		Condition:          mapSymbolCode(entry.symbolCode()),
+		IsDay:              symbolIsDay(entry.symbolCode()),
+		Description:        describeSymbolCode(entry.symbolCode()),
+		RawResponse:        raw,
+		ObservedAt:         observedAt,
+		FetchedAt:          time.Now().UTC(),
 	}, nil
 }
 
@@ -237,19 +232,20 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 	}
 
 	forecast := &models.ProviderForecast{
-		Location:    models.Location{City: city},
-		Provider:    providerName,
-		RawResponse: raw,
-		FetchedAt:   time.Now().UTC(),
+		Location:           models.Location{City: city},
+		Provider:           providerName,
+		RawResponse:        raw,
+		FetchedAt:          time.Now().UTC(),
+		PrecipProbIsBinary: true,
 	}
 	for _, key := range order {
 		acc := days[key]
 		forecast.Days = append(forecast.Days, models.DailyForecast{
 			Date:        acc.date,
-			TempMin:     convertTemp(acc.tempMin, req.Units),
-			TempMax:     convertTemp(acc.tempMax, req.Units),
+			TempMin:     acc.tempMin,
+			TempMax:     acc.tempMax,
 			Humidity:    int(acc.humiditySum / float64(acc.count)),
-			WindSpeed:   convertWind(acc.windSum/float64(acc.count), req.Units),
+			WindSpeed:   acc.windSum / float64(acc.count),
 			PrecipProb:  boolToProb(acc.precipSum > 0),
 			Condition:   mapSymbolCode(acc.noonSymbol),
 			Description: describeSymbolCode(acc.noonSymbol),
@@ -275,10 +271,11 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 	}
 
 	hourly := &models.ProviderHourlyForecast{
-		Location:    models.Location{City: city},
-		Provider:    providerName,
-		RawResponse: raw,
-		FetchedAt:   time.Now().UTC(),
+		Location:           models.Location{City: city},
+		Provider:           providerName,
+		RawResponse:        raw,
+		FetchedAt:          time.Now().UTC(),
+		PrecipProbIsBinary: true,
 	}
 	for _, e := range parsed.Properties.Timeseries {
 		t, err := time.Parse(time.RFC3339, e.Time)
@@ -287,27 +284,13 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 		}
 		hourly.Hours = append(hourly.Hours, models.HourlyForecast{
 			Time:        t,
-			Temperature: convertTemp(e.Data.Instant.Details.AirTemperature, req.Units),
-			PrecipProb:  e.precipProb(),
+			Temperature: e.Data.Instant.Details.AirTemperature,
+			PrecipProb:  *e.precipProb(),
 			Condition:   mapSymbolCode(e.symbolCode()),
 			Description: describeSymbolCode(e.symbolCode()),
 		})
 	}
 	return hourly, nil
-}
-
-func convertTemp(c float64, units string) float64 {
-	if units == "imperial" {
-		return (c * 9.0 / 5.0) + 32.0
-	}
-	return c
-}
-
-func convertWind(ms float64, units string) float64 {
-	if units == "imperial" {
-		return ms * 2.236936
-	}
-	return ms
 }
 
 // resolveLocation prefers req.Lat/Lon; falls back to geocoding req.City via
@@ -413,6 +396,6 @@ func boolToProb(b bool) float64 {
 	return 0
 }
 
-func (p *Provider) IsHealthy(ctx context.Context) bool {
+func (p *Provider) Configured() bool {
 	return true
 }

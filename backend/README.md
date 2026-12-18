@@ -1,18 +1,18 @@
 # Backend — Weather Fusion
 
-Go backend for the Weather Fusion platform. Responsible for fetching weather data from multiple providers, running the consensus engine, generating LLM summaries, and serving the REST API.
+Go backend for Weather Fusion. Resolves locations, fetches weather data from configured providers concurrently, normalizes it to canonical units, computes consensus/confidence, optionally generates an LLM interpretation (with deterministic fallback), caches normalized SSE events in Redis, and serves streaming JSON/SSE APIs.
 
 ---
 
 ## Stack
 
-- **Go** — main language
-- **Gin** — HTTP router
-- **PostgreSQL** — persistent storage
-- **Redis** — caching layer
-- **pgx** — PostgreSQL driver
-- **go-redis** — Redis client
-- **Air** — hot-reload for development
+- **Go 1.24+**
+- **Gin** — HTTP router/middleware
+- **Redis (go-redis v9)** — event cache, geocode cache, atomic rate limiting
+- **slog** — structured logging
+- **Air** — hot reload for development
+
+PostgreSQL was removed: no repositories or migrations existed and the service was never queried.
 
 ---
 
@@ -20,22 +20,22 @@ Go backend for the Weather Fusion platform. Responsible for fetching weather dat
 
 ```
 backend/
-├── cmd/api/            Entry point — wires dependencies, starts server
+├── cmd/api/                  Entrypoint (main) and dependency wiring
 ├── internal/
-│   ├── config/         Typed config loaded from environment variables
-│   ├── handlers/       HTTP handlers and router (Gin)
-│   ├── middleware/     Request logger, recovery, CORS, validator
-│   ├── services/       Business logic (weather aggregation, LLM calls)
-│   ├── repositories/   Data access interfaces + PostgreSQL implementations
-│   ├── providers/      WeatherProvider interface + per-provider adapters
-│   ├── llm/            LLMService interface + OpenAI client
-│   ├── consensus/      Multi-provider result merging and confidence scoring
-│   ├── cache/          Cache interface + Redis implementation
-│   └── models/         Domain types
+│   ├── cache/                Cache interface, Redis implementation, in-memory test cache
+│   ├── config/               Typed env config + validation
+│   ├── consensus/            Multi-provider merging, confidence, deterministic tie-breaks
+│   ├── geocoding/            LocationSearch interface + Photon implementation
+│   ├── handlers/             Gin handlers (health, locations, weather SSE, cache/rate limits)
+│   ├── llm/                  LLMService interface, prompt/fallback, Gemini + OmniRoute clients
+│   ├── middleware/           Recovery, request ID, logger, CORS, security headers, validation
+│   ├── models/               Domain types and request validation
+│   ├── providers/            WeatherProvider adapters (Open-Meteo, MET Norway, OpenWeather,
+│   │                         WeatherAPI, Visual Crossing, Tomorrow.io, Weatherbit)
+│   └── units/                Canonical metric ↔ imperial conversion helpers
 └── pkg/
-    ├── logger/         slog-based structured logger
-    ├── response/       JSON response helpers
-    └── apperror/       Error types and HTTP status mapping
+    ├── logger/               slog configuration
+    └── response/             JSON envelope helpers
 ```
 
 ---
@@ -44,61 +44,91 @@ backend/
 
 ```bash
 cp .env.example .env
-# Edit .env and fill in your credentials and API keys
+# Fill in whichever provider API keys you have (all optional)
 ```
 
-Start the database and Redis first (from the repo root):
+Start Redis from the repo root:
 
 ```bash
 make infra-up
 ```
 
-Run the server:
+Run the API:
 
 ```bash
-go run main.go
-# or with hot-reload:
-air
+make dev      # Air hot reload
+# or
+make run      # build + run ./tmp/weather-fusion
+# or
+go run ./cmd/api
 ```
 
 ---
 
-## Environment Variables
+## Configuration
 
-See [`.env.example`](.env.example) for all available variables. Key ones:
+See [`.env.example`](.env.example). Key variables:
 
-| Variable          | Description                        |
-|-------------------|------------------------------------|
-| `DB_HOST`         | PostgreSQL host                    |
-| `DB_PORT`         | PostgreSQL port (default 5432)     |
-| `DB_USER`         | PostgreSQL user                    |
-| `DB_PASSWORD`     | PostgreSQL password                |
-| `DB_NAME`         | PostgreSQL database name           |
-| `REDIS_HOST`      | Redis host                         |
-| `REDIS_PASSWORD`  | Redis password                     |
-| `OPENAI_API_KEY`  | OpenAI API key for LLM summaries   |
-| `APP_ENV`         | `development` or `production`      |
-| `PORT`            | HTTP server port (default 8080)    |
+| Variable | Description |
+|----------|-------------|
+| `APP_PORT` | HTTP port (default `8080`) |
+| `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` | Redis connection (required) |
+| `CACHE_TTL_SECONDS` | Weather cache TTL (default `300`) |
+| `OPENWEATHER_API_KEY`, `WEATHERAPI_KEY`, `VISUALCROSSING_API_KEY`, `TOMORROWIO_API_KEY`, `WEATHERBIT_API_KEY` | Optional provider keys; providers without a key are skipped at startup |
+| `OPENMETEO_BASE_URL`, `METNO_BASE_URL`, `METNO_USER_AGENT` | Keyless providers (always enabled) |
+| `LLM_PROVIDER` | `omniroute`, `gemini`, or `none` (default `omniroute`) |
+| `OMNIROUTE_BASE_URL`, `OMNIROUTE_API_KEY`, `OMNIROUTE_MODEL`, `OMNIROUTE_MAX_TOKENS` | OpenAI-compatible gateway settings; disabled unless URL + key are set |
+| `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_MAX_TOKENS` | Gemini settings; disabled unless key is set |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated allowed origins |
+| `TRUSTED_PROXIES` | IPs/CIDRs allowed to set `X-Forwarded-For` (default localhost + Docker private ranges) |
+| `RATE_LIMIT_NEW_LOCATIONS_PER_HOUR` | Distinct new locations per client per hour (default `5`; current + forecast share one slot) |
+| `RATE_LIMIT_SEARCHES_PER_HOUR` | Autocomplete searches per client per hour (default `120`) |
+| `LOG_LEVEL`, `LOG_FORMAT` | `debug|info|warn|error`, `json|text` |
 
 ---
 
 ## API Endpoints
 
-| Method | Path      | Description  |
-|--------|-----------|--------------|
-| GET    | /health   | Health check |
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/health` | Liveness check |
+| GET | `/health/ready` | Readiness check (pings Redis) |
+| GET | `/api/v1/weather/current` | SSE: `provider` events, `consensus`, `summary`, `done` |
+| GET | `/api/v1/weather/forecast` | SSE: `provider_daily`, `provider_hourly`, `daily`, `hourly`, `done` |
+| GET | `/api/v1/locations/search?q=&limit=` | Cached Photon place search |
 
-More endpoints will be added as features are implemented.
+Query parameters for weather endpoints:
+
+- `lat` + `lon` (both required together, validated ranges `[-90,90]` / `[-180,180]`), or `city`
+- `days` (1–14; 0 uses provider defaults; hourly requests are capped to a 2-day window)
+- `units=metric` (default) or `units=imperial` — consensus math always runs in canonical metric units and output is converted for imperial requests
+
+Error responses use `{"success":false,"error":{"code","message","details?"}}` with appropriate HTTP status (`400 VALIDATION_ERROR`, `404 LOCATION_NOT_FOUND`, `429 RATE_LIMITED` + `Retry-After`, `502 GEOCODER_ERROR`, `503 NO_PROVIDERS`/`NOT_READY`). Unknown routes/methods return JSON 404/405.
+
+SSE responses are served with `X-Cache: HIT|MISS`, `X-Request-ID`, and a terminal `done` event. Provider raw JSON responses are never serialized to clients or cached.
+
+---
+
+## Behavior Notes
+
+- **Provider filtering:** only providers reporting `Configured() == true` are registered; keyless Open-Meteo/MET Norway always run. MET Norway requires its `User-Agent`.
+- **Canonical units:** adapters always request/fetch metric values; `internal/units` converts at the API edge (and in LLM prompts) for imperial requests.
+- **Location resolution:** city queries are geocoded once through Photon (cached 24h) so every provider receives the same coordinates; providers prefer coordinates over city text.
+- **Consensus:** deterministic majority ties; missing feels-like and unavailable/binary precipitation values are excluded instead of zero-filled.
+- **Caching & cancellation:** fetches have a 6s budget; work is completed on a detached bounded context so a client disconnect cannot poison the cache with partial data; normalized SSE events are replayed on cache hits; zero-observation results are not cached and release their rate-limit slot.
+- **LLM:** requests retry only on typed 429/5xx statuses, honor `Retry-After` up to a cap, send Gemini keys via the `x-goog-api-key` header, cap response size, and fall back to a deterministic summary if disabled or failing.
 
 ---
 
 ## Make Targets
 
-Run from the repo root or this directory:
-
-| Target             | Description                  |
-|--------------------|------------------------------|
-| `make dev-backend` | Run with Air (hot-reload)    |
-| `make build`       | Compile binary               |
-| `make test`        | Run tests                    |
-| `make lint`        | Run golangci-lint            |
+| Target | Description |
+|--------|-------------|
+| `make dev` | Run with Air hot reload |
+| `make run` | Build and run binary |
+| `make build` | Compile `./cmd/api` to `tmp/weather-fusion` |
+| `make test` | `go test -v -race -count=1 ./...` |
+| `make test-cover` | Coverage profile + HTML report |
+| `make lint` | Run golangci-lint |
+| `make tidy` | `go mod tidy && go mod verify` |
+| `make clean` | Remove build artifacts |

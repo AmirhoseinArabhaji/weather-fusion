@@ -62,7 +62,8 @@ func TestMergeDaily(t *testing.T) {
 			},
 		},
 		{
-			Provider: "met.no",
+			Provider:           "met.no",
+			PrecipProbIsBinary: true,
 			Days: []models.DailyForecast{
 				{
 					Date:        d1,
@@ -139,5 +140,40 @@ func TestMergeHourly(t *testing.T) {
 	}
 	if h.TempMin != 22.0 || h.TempMax != 24.0 {
 		t.Errorf("expected spread 22.0..24.0, got %f..%f", h.TempMin, h.TempMax)
+	}
+}
+
+func TestMajorityOfDeterministicTie(t *testing.T) {
+	counts := map[models.WeatherCondition]int{
+		models.ConditionSnow:   2,
+		models.ConditionCloudy: 2,
+		models.ConditionClear:  2,
+	}
+	for i := 0; i < 50; i++ {
+		if got := majorityOf(counts); got != models.ConditionClear {
+			t.Fatalf("iteration %d: expected lexicographic tie-break clear, got %s", i, got)
+		}
+	}
+}
+
+func TestMergeHourlyExcludesBinaryPrecip(t *testing.T) {
+	nowHour := time.Now().UTC().Truncate(time.Hour)
+	forecasts := []*models.ProviderHourlyForecast{
+		{
+			Provider: "openmeteo",
+			Hours:    []models.HourlyForecast{{Time: nowHour, Temperature: 10, PrecipProb: 0.2, Condition: models.ConditionClear}},
+		},
+		{
+			Provider:           "met.no",
+			PrecipProbIsBinary: true,
+			Hours:              []models.HourlyForecast{{Time: nowHour, Temperature: 12, PrecipProb: 1.0, Condition: models.ConditionClear}},
+		},
+	}
+	res := MergeHourly(forecasts)
+	if len(res) != 1 {
+		t.Fatalf("expected 1 hour, got %d", len(res))
+	}
+	if math.Abs(res[0].PrecipProb-0.2) > 1e-6 {
+		t.Errorf("expected precip 0.2 excluding binary provider, got %f", res[0].PrecipProb)
 	}
 }

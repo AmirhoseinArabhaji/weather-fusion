@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -22,16 +21,13 @@ const providerName = "open-meteo"
 type Provider struct {
 	baseURL string
 	client  *http.Client
-	log     *slog.Logger
 }
 
-// New creates a new Open-Meteo provider. apiKey is accepted for constructor
-// symmetry with the other providers but unused — Open-Meteo needs no key.
-func New(apiKey, baseURL string, log *slog.Logger) providers.WeatherProvider {
+// New creates a new Open-Meteo provider (no API key required).
+func New(baseURL string) providers.WeatherProvider {
 	return &Provider{
 		baseURL: baseURL,
 		client:  providers.NewHTTPClient(),
-		log:     log.With("provider", providerName),
 	}
 }
 
@@ -52,7 +48,6 @@ type currentResponse struct {
 		WindSpeed10m        float64 `json:"wind_speed_10m"`
 		WindDirection10m    int     `json:"wind_direction_10m"`
 		PressureMsl         float64 `json:"pressure_msl"`
-		CloudCover          int     `json:"cloud_cover"`
 		Visibility          float64 `json:"visibility"`
 		IsDay               int     `json:"is_day"` // 1 = day, 0 = night
 	} `json:"current"`
@@ -64,7 +59,7 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 		return nil, fmt.Errorf("open-meteo: %w", err)
 	}
 
-	raw, err := p.get(ctx, p.buildCurrentURL(lat, lon, req.Units))
+	raw, err := p.get(ctx, p.buildCurrentURL(lat, lon))
 	if err != nil {
 		return nil, fmt.Errorf("open-meteo: fetch current: %w", err)
 	}
@@ -93,20 +88,21 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 			Longitude: parsed.Longitude,
 			Timezone:  parsed.Timezone,
 		},
-		Provider:    providerName,
-		Temperature: parsed.Current.Temperature2m,
-		FeelsLike:   parsed.Current.ApparentTemperature,
-		Humidity:    parsed.Current.RelativeHumidity2m,
-		Pressure:    parsed.Current.PressureMsl,
-		WindSpeed:   parsed.Current.WindSpeed10m,
-		WindDir:     parsed.Current.WindDirection10m,
-		Visibility:  parsed.Current.Visibility / 1000, // metres -> km
-		Condition:   mapWMOCode(parsed.Current.WeatherCode),
-		IsDay:       providers.BoolPtr(parsed.Current.IsDay == 1),
-		Description: describeWMOCode(parsed.Current.WeatherCode),
-		RawResponse: raw,
-		ObservedAt:  observedAt,
-		FetchedAt:   time.Now().UTC(),
+		Provider:     providerName,
+		Temperature:  parsed.Current.Temperature2m,
+		FeelsLike:    parsed.Current.ApparentTemperature,
+		HasFeelsLike: true,
+		Humidity:     parsed.Current.RelativeHumidity2m,
+		Pressure:     parsed.Current.PressureMsl,
+		WindSpeed:    parsed.Current.WindSpeed10m,
+		WindDir:      parsed.Current.WindDirection10m,
+		Visibility:   parsed.Current.Visibility / 1000, // metres -> km
+		Condition:    mapWMOCode(parsed.Current.WeatherCode),
+		IsDay:        providers.BoolPtr(parsed.Current.IsDay == 1),
+		Description:  describeWMOCode(parsed.Current.WeatherCode),
+		RawResponse:  raw,
+		ObservedAt:   observedAt,
+		FetchedAt:    time.Now().UTC(),
 	}, nil
 }
 
@@ -127,20 +123,15 @@ func (p *Provider) resolveLocation(ctx context.Context, req models.WeatherReques
 	return r.Lat, r.Lon, r.Name, r.Country, nil
 }
 
-// buildCurrentURL requests exactly the fields our model maps.
-func (p *Provider) buildCurrentURL(lat, lon float64, units string) string {
-	tempUnit, windUnit := "celsius", "ms"
-	if units == "imperial" {
-		tempUnit, windUnit = "fahrenheit", "mph"
-	}
-
+// buildCurrentURL requests exactly the fields our model maps in canonical units.
+func (p *Provider) buildCurrentURL(lat, lon float64) string {
 	params := url.Values{}
 	params.Set("latitude", fmt.Sprintf("%f", lat))
 	params.Set("longitude", fmt.Sprintf("%f", lon))
 	params.Set("current", "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,"+
-		"wind_speed_10m,wind_direction_10m,pressure_msl,cloud_cover,visibility,is_day")
-	params.Set("temperature_unit", tempUnit)
-	params.Set("wind_speed_unit", windUnit)
+		"wind_speed_10m,wind_direction_10m,pressure_msl,visibility,is_day")
+	params.Set("temperature_unit", "celsius")
+	params.Set("wind_speed_unit", "ms")
 	params.Set("timezone", "auto")
 	return fmt.Sprintf("%s/forecast?%s", p.baseURL, params.Encode())
 }
@@ -154,6 +145,7 @@ type dailyResponse struct {
 		WeatherCode                 []int     `json:"weather_code"`
 		Temperature2mMax            []float64 `json:"temperature_2m_max"`
 		Temperature2mMin            []float64 `json:"temperature_2m_min"`
+		RelativeHumidity2mMean      []float64 `json:"relative_humidity_2m_mean"`
 		PrecipitationProbabilityMax []int     `json:"precipitation_probability_max"`
 		WindSpeed10mMax             []float64 `json:"wind_speed_10m_max"`
 	} `json:"daily"`
@@ -173,7 +165,7 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 		days = 16
 	}
 
-	raw, err := p.get(ctx, p.buildDailyURL(lat, lon, req.Units, days))
+	raw, err := p.get(ctx, p.buildDailyURL(lat, lon, days))
 	if err != nil {
 		return nil, fmt.Errorf("open-meteo: fetch forecast: %w", err)
 	}
@@ -202,10 +194,15 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 			continue
 		}
 		date := localMidnight.Add(-time.Duration(offset) * time.Second)
+		var humidity int
+		if i < len(parsed.Daily.RelativeHumidity2mMean) {
+			humidity = int(parsed.Daily.RelativeHumidity2mMean[i])
+		}
 		forecast.Days = append(forecast.Days, models.DailyForecast{
 			Date:        date,
 			TempMin:     parsed.Daily.Temperature2mMin[i],
 			TempMax:     parsed.Daily.Temperature2mMax[i],
+			Humidity:    humidity,
 			WindSpeed:   parsed.Daily.WindSpeed10mMax[i],
 			PrecipProb:  float64(parsed.Daily.PrecipitationProbabilityMax[i]) / 100,
 			Condition:   mapWMOCode(parsed.Daily.WeatherCode[i]),
@@ -215,20 +212,16 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 	return forecast, nil
 }
 
-// buildDailyURL requests exactly the fields our DailyForecast model uses.
-func (p *Provider) buildDailyURL(lat, lon float64, units string, days int) string {
-	tempUnit, windUnit := "celsius", "ms"
-	if units == "imperial" {
-		tempUnit, windUnit = "fahrenheit", "mph"
-	}
-
+// buildDailyURL requests exactly the fields our DailyForecast model uses in
+// canonical units.
+func (p *Provider) buildDailyURL(lat, lon float64, days int) string {
 	params := url.Values{}
 	params.Set("latitude", fmt.Sprintf("%f", lat))
 	params.Set("longitude", fmt.Sprintf("%f", lon))
-	params.Set("daily", "weather_code,temperature_2m_max,temperature_2m_min,"+
+	params.Set("daily", "weather_code,temperature_2m_max,temperature_2m_min,relative_humidity_2m_mean,"+
 		"precipitation_probability_max,wind_speed_10m_max")
-	params.Set("temperature_unit", tempUnit)
-	params.Set("wind_speed_unit", windUnit)
+	params.Set("temperature_unit", "celsius")
+	params.Set("wind_speed_unit", "ms")
 	params.Set("timezone", "auto")
 	params.Set("forecast_days", fmt.Sprintf("%d", days))
 	return fmt.Sprintf("%s/forecast?%s", p.baseURL, params.Encode())
@@ -264,8 +257,6 @@ func mapWMOCode(code int) models.WeatherCondition {
 		return models.ConditionUnknown
 	}
 }
-
-func boolPtr(b bool) *bool { return &b }
 
 // describeWMOCode returns a short human-readable label for a WMO weather code.
 func describeWMOCode(code int) string {
@@ -360,7 +351,7 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 		hours = 384
 	}
 
-	raw, err := p.get(ctx, p.buildHourlyURL(lat, lon, req.Units, hours))
+	raw, err := p.get(ctx, p.buildHourlyURL(lat, lon, hours))
 	if err != nil {
 		return nil, fmt.Errorf("open-meteo: fetch hourly: %w", err)
 	}
@@ -396,23 +387,18 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 }
 
 // buildHourlyURL requests exactly the fields our HourlyForecast model uses,
-// for the given number of hours ahead.
-func (p *Provider) buildHourlyURL(lat, lon float64, units string, hours int) string {
-	tempUnit := "celsius"
-	if units == "imperial" {
-		tempUnit = "fahrenheit"
-	}
-
+// for the given number of hours ahead, in canonical units.
+func (p *Provider) buildHourlyURL(lat, lon float64, hours int) string {
 	params := url.Values{}
 	params.Set("latitude", fmt.Sprintf("%f", lat))
 	params.Set("longitude", fmt.Sprintf("%f", lon))
 	params.Set("hourly", "temperature_2m,precipitation_probability,weather_code")
-	params.Set("temperature_unit", tempUnit)
+	params.Set("temperature_unit", "celsius")
 	params.Set("forecast_hours", fmt.Sprintf("%d", hours))
 	params.Set("timezone", "auto")
 	return fmt.Sprintf("%s/forecast?%s", p.baseURL, params.Encode())
 }
 
-func (p *Provider) IsHealthy(ctx context.Context) bool {
+func (p *Provider) Configured() bool {
 	return true
 }

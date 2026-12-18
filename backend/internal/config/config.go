@@ -3,8 +3,10 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -15,16 +17,6 @@ type Config struct {
 	AppEnv     string
 	AppPort    string
 	AppVersion string
-
-	DBHost            string
-	DBPort            string
-	DBUser            string
-	DBPassword        string
-	DBName            string
-	DBSSLMode         string
-	DBMaxOpenConns    int
-	DBMaxIdleConns    int
-	DBConnMaxLifetime time.Duration
 
 	RedisHost     string
 	RedisPort     string
@@ -58,8 +50,10 @@ type Config struct {
 	GeminiMaxTokens int
 
 	CORSAllowedOrigins string
+	TrustedProxies     string
 
 	RateLimitNewLocationsPerHour int
+	RateLimitSearchesPerHour     int
 
 	LogLevel  string
 	LogFormat string
@@ -73,16 +67,6 @@ func Load() (*Config, error) {
 		AppEnv:     getEnv("APP_ENV", "development"),
 		AppPort:    getEnv("APP_PORT", "8080"),
 		AppVersion: getEnv("APP_VERSION", "v0.1.0"),
-
-		DBHost:            getEnv("DB_HOST", "localhost"),
-		DBPort:            getEnv("DB_PORT", "5432"),
-		DBUser:            getEnv("DB_USER", "weather"),
-		DBPassword:        getEnv("DB_PASSWORD", ""),
-		DBName:            getEnv("DB_NAME", "weather_fusion"),
-		DBSSLMode:         getEnv("DB_SSL_MODE", "disable"),
-		DBMaxOpenConns:    getEnvInt("DB_MAX_OPEN_CONNS", 25),
-		DBMaxIdleConns:    getEnvInt("DB_MAX_IDLE_CONNS", 10),
-		DBConnMaxLifetime: time.Duration(getEnvInt("DB_CONN_MAX_LIFETIME", 300)) * time.Second,
 
 		RedisHost:     getEnv("REDIS_HOST", "localhost"),
 		RedisPort:     getEnv("REDIS_PORT", "6379"),
@@ -110,7 +94,7 @@ func Load() (*Config, error) {
 
 		LLMProvider: getEnv("LLM_PROVIDER", "omniroute"),
 
-		OmniRouteBaseURL:   getEnv("OMNIROUTE_BASE_URL", "https://omni.amirhosein.me/v1"),
+		OmniRouteBaseURL:   getEnv("OMNIROUTE_BASE_URL", ""),
 		OmniRouteAPIKey:    getEnv("OMNIROUTE_API_KEY", ""),
 		OmniRouteModel:     getEnv("OMNIROUTE_MODEL", "gpt-4o-mini"),
 		OmniRouteMaxTokens: getEnvInt("OMNIROUTE_MAX_TOKENS", 512),
@@ -119,9 +103,11 @@ func Load() (*Config, error) {
 		GeminiModel:     getEnv("GEMINI_MODEL", "gemini-flash-latest"),
 		GeminiMaxTokens: getEnvInt("GEMINI_MAX_TOKENS", 512),
 
-		CORSAllowedOrigins: getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:3000"),
+		CORSAllowedOrigins: getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"),
+		TrustedProxies:     getEnv("TRUSTED_PROXIES", "127.0.0.1,::1,172.16.0.0/12"),
 
 		RateLimitNewLocationsPerHour: getEnvInt("RATE_LIMIT_NEW_LOCATIONS_PER_HOUR", 5),
+		RateLimitSearchesPerHour:     getEnvInt("RATE_LIMIT_SEARCHES_PER_HOUR", 120),
 
 		LogLevel:  getEnv("LOG_LEVEL", "info"),
 		LogFormat: getEnv("LOG_FORMAT", "json"),
@@ -133,13 +119,6 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
-func (c *Config) DSN() string {
-	return fmt.Sprintf(
-		"postgres://%s:%s@%s:%s/%s?sslmode=%s",
-		c.DBUser, c.DBPassword, c.DBHost, c.DBPort, c.DBName, c.DBSSLMode,
-	)
-}
-
 func (c *Config) RedisAddr() string {
 	return fmt.Sprintf("%s:%s", c.RedisHost, c.RedisPort)
 }
@@ -149,10 +128,58 @@ func (c *Config) IsProd() bool {
 }
 
 func (c *Config) validate() error {
-	if c.DBPassword == "" {
-		return fmt.Errorf("DB_PASSWORD must not be empty")
+	if _, err := strconv.Atoi(c.AppPort); err != nil {
+		return fmt.Errorf("APP_PORT must be numeric")
+	}
+	if c.CacheTTL <= 0 {
+		return fmt.Errorf("CACHE_TTL_SECONDS must be positive")
+	}
+	if c.RateLimitNewLocationsPerHour <= 0 {
+		return fmt.Errorf("RATE_LIMIT_NEW_LOCATIONS_PER_HOUR must be positive")
+	}
+	if c.RateLimitSearchesPerHour <= 0 {
+		return fmt.Errorf("RATE_LIMIT_SEARCHES_PER_HOUR must be positive")
+	}
+
+	switch strings.ToLower(c.LLMProvider) {
+	case "", "none", "omniroute", "gemini":
+	default:
+		return fmt.Errorf("LLM_PROVIDER must be one of: omniroute, gemini, none")
+	}
+	switch strings.ToLower(c.LogLevel) {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("LOG_LEVEL must be one of: debug, info, warn, error")
+	}
+	switch strings.ToLower(c.LogFormat) {
+	case "json", "text":
+	default:
+		return fmt.Errorf("LOG_FORMAT must be one of: json, text")
+	}
+
+	origins := splitCSV(c.CORSAllowedOrigins)
+	if len(origins) == 0 {
+		return fmt.Errorf("CORS_ALLOWED_ORIGINS must contain at least one origin")
+	}
+	for _, proxy := range splitCSV(c.TrustedProxies) {
+		if net.ParseIP(proxy) == nil {
+			if _, _, err := net.ParseCIDR(proxy); err != nil {
+				return fmt.Errorf("TRUSTED_PROXIES contains invalid IP/CIDR %q", proxy)
+			}
+		}
 	}
 	return nil
+}
+
+func splitCSV(v string) []string {
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func getEnv(key, fallback string) string {

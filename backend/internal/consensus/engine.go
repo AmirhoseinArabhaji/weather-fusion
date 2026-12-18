@@ -20,7 +20,12 @@ func Merge(observations []*models.WeatherObservation, totalProviders int) *model
 	}
 
 	avgTemp, stdDev := temperatureStats(observations)
-	avgFeelsLike := avgField(observations, func(o *models.WeatherObservation) float64 { return o.FeelsLike })
+	avgFeelsLike := avgOptional(observations, func(o *models.WeatherObservation) (float64, bool) {
+		return o.FeelsLike, o.HasFeelsLike
+	})
+	if !hasAny(observations, func(o *models.WeatherObservation) bool { return o.HasFeelsLike }) {
+		avgFeelsLike = avgTemp
+	}
 	avgHumidity := avgField(observations, func(o *models.WeatherObservation) float64 { return float64(o.Humidity) })
 	avgWind := avgField(observations, func(o *models.WeatherObservation) float64 { return o.WindSpeed })
 	avgPrecip := avgPrecipProb(observations)
@@ -43,24 +48,32 @@ func Merge(observations []*models.WeatherObservation, totalProviders int) *model
 	}
 }
 
-// bestLocation prefers the first observation with both a city name and a
-// timezone; falls back to city-only, then whatever landed first. Providers
-// race concurrently, so observations[0] isn't a fixed provider, and not
-// every provider reverse-geocodes (city) or reports an IANA timezone —
-// picking whichever happened to answer first risked losing either field
-// even when another provider in the same batch had it.
+// bestLocation merges city/country/timezone independently across observations:
+// providers race concurrently and not every provider reverse-geocodes a city,
+// reports a timezone, or reports a country, so taking one observation wholesale
+// can drop fields another provider in the same batch supplied.
 func bestLocation(obs []*models.WeatherObservation) models.Location {
+	var loc models.Location
 	for _, o := range obs {
-		if o.Location.City != "" && o.Location.Timezone != "" {
-			return o.Location
+		if loc.City == "" && o.Location.City != "" {
+			loc.City = o.Location.City
+		}
+		if loc.Country == "" && o.Location.Country != "" {
+			loc.Country = o.Location.Country
+		}
+		if loc.Timezone == "" && o.Location.Timezone != "" {
+			loc.Timezone = o.Location.Timezone
+		}
+		if loc.Latitude == 0 && loc.Longitude == 0 && (o.Location.Latitude != 0 || o.Location.Longitude != 0) {
+			loc.Latitude = o.Location.Latitude
+			loc.Longitude = o.Location.Longitude
 		}
 	}
-	for _, o := range obs {
-		if o.Location.City != "" {
-			return o.Location
-		}
+	if loc.Latitude == 0 && loc.Longitude == 0 {
+		loc.Latitude = obs[0].Location.Latitude
+		loc.Longitude = obs[0].Location.Longitude
 	}
-	return obs[0].Location
+	return loc
 }
 
 func temperatureStats(obs []*models.WeatherObservation) (avg, stdDev float64) {
@@ -85,18 +98,24 @@ func avgField(obs []*models.WeatherObservation, get func(*models.WeatherObservat
 	return sum / float64(len(obs))
 }
 
-// avgPrecipProb averages PrecipProb across providers, excluding met.no: unlike
-// every other provider's graduated 0-1 forecast probability, met.no has no real
-// probability field and reports a binary 0/1 ("any precip amount forecast"),
-// which skews the average and inflates spread against genuinely graduated readings.
-func avgPrecipProb(obs []*models.WeatherObservation) float64 {
+func hasAny(obs []*models.WeatherObservation, pred func(*models.WeatherObservation) bool) bool {
+	for _, o := range obs {
+		if pred(o) {
+			return true
+		}
+	}
+	return false
+}
+
+func avgOptional(obs []*models.WeatherObservation, get func(*models.WeatherObservation) (float64, bool)) float64 {
 	var sum float64
 	var n int
 	for _, o := range obs {
-		if o.Provider == excludedPrecipProvider {
+		v, ok := get(o)
+		if !ok {
 			continue
 		}
-		sum += o.PrecipProb
+		sum += v
 		n++
 	}
 	if n == 0 {
@@ -105,12 +124,29 @@ func avgPrecipProb(obs []*models.WeatherObservation) float64 {
 	return sum / float64(n)
 }
 
-// excludedPrecipProvider is the provider whose PrecipProb is a binary
-// heuristic (0/1), not a real graduated probability, and so is excluded
-// from precip-probability averaging/spread calculations everywhere.
-const excludedPrecipProvider = "met.no"
+// avgPrecipProb averages real, graduated precipitation probabilities across
+// providers. Providers that don't expose a current probability (nil) and
+// binary heuristics (PrecipProbIsBinary, e.g. MET Norway's 0/1 amount flag)
+// are excluded. Returns nil when no provider has a usable probability.
+func avgPrecipProb(obs []*models.WeatherObservation) *float64 {
+	var sum float64
+	var n int
+	for _, o := range obs {
+		if o.PrecipProb == nil || o.PrecipProbIsBinary {
+			continue
+		}
+		sum += *o.PrecipProb
+		n++
+	}
+	if n == 0 {
+		return nil
+	}
+	v := sum / float64(n)
+	return &v
+}
 
-// majorityCondition picks the most frequently reported condition across providers.
+// majorityCondition picks the most frequently reported condition across providers,
+// deterministically breaking ties by condition name.
 func majorityCondition(obs []*models.WeatherObservation) models.WeatherCondition {
 	counts := make(map[models.WeatherCondition]int)
 	for _, o := range obs {

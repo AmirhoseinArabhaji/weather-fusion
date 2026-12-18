@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { useLocationSearch } from '@/hooks/use-location-search';
 import type { LocationMatch } from '@/lib/weather-types';
 import type { ThemeTokens } from './dashboard-theme';
@@ -10,26 +10,23 @@ export interface LocationAutocompleteProps {
   dark: boolean;
   placeholder: string;
   hasError: boolean;
-  /** Pulses the status dot — background GPS/IP location resolution in progress. */
+  /** Pulses the status dot — automatic/IP location resolution in progress. */
   loading: boolean;
-  /** A dropdown pick — exact coordinates already known, no further resolution needed. */
+  /** A dropdown pick — exact coordinates already known. */
   onSelect: (match: LocationMatch) => void;
-  /** Enter with no suggestion highlighted — just the typed text, backend resolves it. */
+  /** Enter with no suggestion highlighted — backend resolves the text. */
   onSubmitFreeText: (text: string) => void;
-  /** Floor on the input's width — the default (250) is what pushes nav controls
-   * off-screen on a narrow viewport, so callers on small screens pass 0. */
+  /** Floor on the input's width — callers on small screens pass 0. */
   minWidth?: number;
 }
 
-const DOT = 'oklch(0.68 0.16 235)';
+const ACCENT = 'oklch(0.68 0.16 235)';
 const ERROR_DOT = 'oklch(0.62 0.19 25)';
 
 /**
  * City input with a debounced autocomplete dropdown (backed by
- * GET /api/v1/locations/search, see use-location-search). Works either way:
- * pick a suggestion for an exact match, or type a city and hit Enter (or the
- * search button) without picking anything — both paths are always available,
- * never gated behind the other.
+ * GET /api/v1/locations/search). Supports keyboard navigation, aria-combobox
+ * semantics, loading/error/empty states, and both exact picks and free text.
  */
 export default function LocationAutocomplete({
   t,
@@ -43,36 +40,43 @@ export default function LocationAutocomplete({
 }: LocationAutocompleteProps) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [highlighted, setHighlighted] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listboxId = useId();
 
-  const { results } = useLocationSearch(open ? query : '');
+  const trimmed = query.trim();
+  const { results, loading: searching, error } = useLocationSearch(open ? query : '');
+  const showDropdown = open && trimmed.length >= 2;
 
   useEffect(() => {
     function onClickOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
+        setHighlighted(-1);
       }
     }
     document.addEventListener('mousedown', onClickOutside);
     return () => document.removeEventListener('mousedown', onClickOutside);
   }, []);
 
-  const selectMatch = (m: LocationMatch) => {
-    onSelect(m);
-    setQuery('');
+  const close = () => {
     setOpen(false);
     setHighlighted(-1);
   };
 
+  const selectMatch = (m: LocationMatch) => {
+    onSelect(m);
+    setQuery('');
+    close();
+  };
+
   const submitFreeText = () => {
-    const trimmed = query.trim();
     if (!trimmed) return;
     onSubmitFreeText(trimmed);
     setQuery('');
-    setOpen(false);
-    setHighlighted(-1);
+    close();
   };
 
   const confirmSelection = () => {
@@ -84,21 +88,28 @@ export default function LocationAutocomplete({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (!open || results.length === 0) {
+    if (e.key === 'Escape') {
+      if (open) {
+        e.preventDefault();
+        close();
+      }
       return;
     }
+    if (!open || results.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setHighlighted((h) => (h + 1) % results.length);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setHighlighted((h) => (h <= 0 ? results.length - 1 : h - 1));
-    } else if (e.key === 'Escape') {
-      setOpen(false);
     }
   };
 
-  const dotColor = hasError ? ERROR_DOT : DOT;
+  const dotColor = hasError ? ERROR_DOT : ACCENT;
+  const activeOptionId =
+    showDropdown && highlighted >= 0 && highlighted < results.length
+      ? `${listboxId}-option-${highlighted}`
+      : undefined;
 
   return (
     <div ref={containerRef} style={{ position: 'relative' }}>
@@ -112,10 +123,12 @@ export default function LocationAutocomplete({
           alignItems: 'center',
           gap: 9,
           background: t.glass,
-          border: `1px solid ${hasError ? ERROR_DOT : t.border}`,
+          border: `1px solid ${focused ? ACCENT : hasError ? ERROR_DOT : t.border}`,
+          boxShadow: focused ? `0 0 0 3px ${dark ? 'oklch(0.68 0.16 235 / 0.3)' : 'oklch(0.68 0.16 235 / 0.2)'}` : 'none',
           borderRadius: 12,
-          padding: '9px 10px 9px 15px',
+          padding: '7px 8px 7px 14px',
           minWidth,
+          transition: 'border-color 0.15s, box-shadow 0.15s',
         }}
       >
         <div
@@ -137,9 +150,22 @@ export default function LocationAutocomplete({
             setOpen(true);
             setHighlighted(-1);
           }}
-          onFocus={() => setOpen(true)}
+          onFocus={() => {
+            setFocused(true);
+            setOpen(true);
+          }}
+          onBlur={() => setFocused(false)}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
+          aria-label="Search for a city"
+          role="combobox"
+          aria-expanded={showDropdown}
+          aria-controls={listboxId}
+          aria-autocomplete="list"
+          aria-activedescendant={activeOptionId}
+          aria-invalid={hasError || undefined}
+          autoComplete="off"
+          maxLength={100}
           style={{
             border: 'none',
             outline: 'none',
@@ -148,7 +174,8 @@ export default function LocationAutocomplete({
             fontSize: 14,
             fontWeight: 500,
             width: '100%',
-            fontFamily: "var(--font-space-grotesk), 'Space Grotesk', sans-serif",
+            minWidth: 0,
+            fontFamily: 'var(--font-space-grotesk), Space Grotesk, sans-serif',
           }}
         />
         <button
@@ -167,26 +194,29 @@ export default function LocationAutocomplete({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            width: 22,
-            height: 22,
-            color: t.text3,
+            width: 30,
+            height: 30,
+            color: t.text2,
             background: 'transparent',
             border: 'none',
-            borderRadius: 6,
+            borderRadius: 8,
             padding: 0,
             flexShrink: 0,
             cursor: 'pointer',
           }}
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
             <circle cx="11" cy="11" r="7" />
             <line x1="21" y1="21" x2="16.65" y2="16.65" />
           </svg>
         </button>
       </form>
 
-      {open && results.length > 0 && (
+      {showDropdown && (
         <div
+          id={listboxId}
+          role="listbox"
+          aria-label="Place suggestions"
           style={{
             position: 'absolute',
             top: 'calc(100% + 8px)',
@@ -196,35 +226,51 @@ export default function LocationAutocomplete({
             border: `1px solid ${t.border}`,
             borderRadius: 12,
             overflow: 'hidden',
-            zIndex: 20,
+            zIndex: 40,
             boxShadow: dark ? '0 16px 40px rgba(0, 0, 0, 0.5)' : '0 16px 40px rgba(20, 30, 50, 0.18)',
           }}
         >
-          {results.map((r, i) => (
-            <div
-              key={`${r.name}-${r.lat}-${r.lon}`}
-              // mousedown (not click) fires before the input would blur, and
-              // preventDefault keeps focus on the input rather than the browser
-              // shifting it to this div — selection registers reliably either way.
-              onMouseDown={(e) => {
-                e.preventDefault();
-                selectMatch(r);
-              }}
-              onMouseEnter={() => setHighlighted(i)}
-              style={{
-                padding: '10px 15px',
-                cursor: 'pointer',
-                fontSize: 13.5,
-                background: highlighted === i ? t.trackBg : 'transparent',
-                borderBottom: i < results.length - 1 ? `1px solid ${t.borderSoft}` : 'none',
-              }}
-            >
-              <span style={{ color: t.text }}>{r.name}</span>
-              {(r.admin1 || r.country) && (
-                <span style={{ color: t.text3 }}> · {[r.admin1, r.country].filter(Boolean).join(', ')}</span>
-              )}
+          {searching ? (
+            <div role="status" style={{ padding: '11px 15px', fontSize: 13, color: t.text3 }}>
+              Searching…
             </div>
-          ))}
+          ) : error ? (
+            <div role="alert" style={{ padding: '11px 15px', fontSize: 13, color: dark ? 'oklch(0.8 0.14 25)' : 'oklch(0.5 0.16 25)' }}>
+              {error}
+            </div>
+          ) : results.length === 0 ? (
+            <div role="status" style={{ padding: '11px 15px', fontSize: 13, color: t.text3 }}>
+              No matching places found.
+            </div>
+          ) : (
+            results.map((r, i) => (
+              <div
+                key={`${r.name}-${r.lat}-${r.lon}`}
+                id={`${listboxId}-option-${i}`}
+                role="option"
+                aria-selected={highlighted === i}
+                // mousedown (not click) fires before the input would blur, and
+                // preventDefault keeps focus on the input.
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  selectMatch(r);
+                }}
+                onMouseEnter={() => setHighlighted(i)}
+                style={{
+                  padding: '10px 15px',
+                  cursor: 'pointer',
+                  fontSize: 13.5,
+                  background: highlighted === i ? t.trackBg : 'transparent',
+                  borderBottom: i < results.length - 1 ? `1px solid ${t.borderSoft}` : 'none',
+                }}
+              >
+                <span style={{ color: t.text }}>{r.name}</span>
+                {(r.admin1 || r.country) && (
+                  <span style={{ color: t.text3 }}> · {[r.admin1, r.country].filter(Boolean).join(', ')}</span>
+                )}
+              </div>
+            ))
+          )}
         </div>
       )}
     </div>

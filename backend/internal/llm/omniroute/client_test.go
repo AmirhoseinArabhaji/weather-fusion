@@ -3,6 +3,7 @@ package omniroute
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,10 @@ import (
 
 	"github.com/amirhosein/weather-fusion/internal/llm"
 )
+
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
 
 func TestResolveChatURL(t *testing.T) {
 	tests := []struct {
@@ -88,7 +93,7 @@ func TestSummarizeSuccess(t *testing.T) {
 	}))
 	defer server.Close()
 
-	logger := slog.New(slog.DiscardHandler)
+	logger := discardLogger()
 	client := New(server.URL, "test-key", "gpt-4o-mini", 256, logger)
 
 	res, err := client.Summarize(context.Background(), llm.SummarizeRequest{
@@ -129,7 +134,7 @@ func TestSummarizeApiError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	logger := slog.New(slog.DiscardHandler)
+	logger := discardLogger()
 	client := New(server.URL, "test-key", "invalid-model", 256, logger)
 
 	_, err := client.Summarize(context.Background(), llm.SummarizeRequest{
@@ -141,5 +146,55 @@ func TestSummarizeApiError(t *testing.T) {
 	expectedSubstr := "Invalid model identifier"
 	if !strings.Contains(err.Error(), expectedSubstr) {
 		t.Errorf("expected error containing %q, got %q", expectedSubstr, err.Error())
+	}
+}
+
+func TestEnabledAndRetryableTypedError(t *testing.T) {
+	logger := discardLogger()
+	if New("", "key", "", 100, logger).Enabled() {
+		t.Error("expected disabled without base URL")
+	}
+	if New("http://x", "", "", 100, logger).Enabled() {
+		t.Error("expected disabled without API key")
+	}
+	if !New("http://x", "key", "", 100, logger).Enabled() {
+		t.Error("expected enabled with base URL and key")
+	}
+	if !isRetryable(&httpStatusError{StatusCode: 429}) || !isRetryable(&httpStatusError{StatusCode: 503}) {
+		t.Error("expected 429/503 retryable")
+	}
+	if isRetryable(&httpStatusError{StatusCode: 400}) || isRetryable(errors.New("status 500")) {
+		t.Error("expected 400 and non-typed errors not retryable")
+	}
+}
+
+func TestSummarizeRetriesTransientError(t *testing.T) {
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"temporarily unavailable"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(chatResponse{
+			Model: "gpt-4o-mini",
+			Choices: []struct {
+				Index        int         `json:"index"`
+				Message      chatMessage `json:"message"`
+				FinishReason string      `json:"finish_reason"`
+			}{{Message: chatMessage{Role: "assistant", Content: "Recovered summary."}}},
+		})
+	}))
+	defer server.Close()
+
+	client := New(server.URL, "test-key", "gpt-4o-mini", 256, discardLogger())
+	resp, err := client.Summarize(context.Background(), llm.SummarizeRequest{City: "Rome"})
+	if err != nil {
+		t.Fatalf("expected retry to succeed, got %v", err)
+	}
+	if resp.Content != "Recovered summary." || calls != 2 {
+		t.Errorf("unexpected response %+v calls=%d", resp, calls)
 	}
 }

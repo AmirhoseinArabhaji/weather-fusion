@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,16 +22,14 @@ type Provider struct {
 	apiKey  string
 	baseURL string
 	client  *http.Client
-	log     *slog.Logger
 }
 
 // New creates a new Visual Crossing provider.
-func New(apiKey, baseURL string, log *slog.Logger) providers.WeatherProvider {
+func New(apiKey, baseURL string) providers.WeatherProvider {
 	return &Provider{
 		apiKey:  apiKey,
 		baseURL: baseURL,
 		client:  providers.NewHTTPClient(),
-		log:     log.With("provider", providerName),
 	}
 }
 
@@ -84,15 +81,17 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 			Longitude: parsed.Longitude,
 			Timezone:  parsed.Timezone,
 		},
-		Provider:    providerName,
-		Temperature: cc.Temp,
-		FeelsLike:   cc.FeelsLike,
-		Humidity:    int(cc.Humidity),
-		Pressure:    cc.Pressure,
-		WindSpeed:   cc.WindSpeed / 3.6, // km/h -> m/s
-		WindDir:     int(cc.WindDir),
-		Visibility:  cc.Visibility,
-		PrecipProb:  cc.PrecipProb / 100,
+		Provider:     providerName,
+		Temperature:  cc.Temp,
+		FeelsLike:    cc.FeelsLike,
+		HasFeelsLike: true,
+		Humidity:     int(cc.Humidity),
+		Pressure:     cc.Pressure,
+		WindSpeed:    cc.WindSpeed / 3.6, // km/h -> m/s
+		WindDir:      int(cc.WindDir),
+		Visibility:   cc.Visibility,
+		// precipprob is forecast-only per Visual Crossing docs and is 0 on
+		// current conditions, so it is intentionally left nil here.
 		Condition:   mapCondition(cc.Conditions),
 		IsDay:       isDayFromSun(cc.DatetimeEpoch, cc.SunriseEpoch, cc.SunsetEpoch),
 		Description: cc.Conditions,
@@ -160,22 +159,17 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 	return forecast, nil
 }
 
-// buildURL prefers city/address text; falls back to "lat,lon" — Visual
-// Crossing's location path segment accepts either natively, no geocoding step needed.
+// buildURL prefers coordinates for cross-provider consistency, falling back to
+// city text; always requests metric units.
 func (p *Provider) buildURL(req models.WeatherRequest, include string) string {
 	location := req.City
-	if location == "" {
+	if req.HasCoordinates() {
 		location = fmt.Sprintf("%f,%f", req.LatVal(), req.LonVal())
-	}
-
-	unitGroup := "metric"
-	if req.Units == "imperial" {
-		unitGroup = "us"
 	}
 
 	params := url.Values{}
 	params.Set("key", p.apiKey)
-	params.Set("unitGroup", unitGroup)
+	params.Set("unitGroup", "metric")
 	params.Set("include", include)
 	params.Set("contentType", "json")
 	// p.baseURL already ends in "/timeline" (see VISUALCROSSING_BASE_URL) — don't
@@ -306,6 +300,6 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 	return hourly, nil
 }
 
-func (p *Provider) IsHealthy(ctx context.Context) bool {
+func (p *Provider) Configured() bool {
 	return p.apiKey != ""
 }
