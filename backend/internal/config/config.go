@@ -103,7 +103,7 @@ func Load() (*Config, error) {
 		GeminiModel:     getEnv("GEMINI_MODEL", "gemini-flash-latest"),
 		GeminiMaxTokens: getEnvInt("GEMINI_MAX_TOKENS", 512),
 
-		CORSAllowedOrigins: getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:3000"),
+		CORSAllowedOrigins: getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"),
 		TrustedProxies:     getEnv("TRUSTED_PROXIES", "127.0.0.1,::1,172.16.0.0/12"),
 
 		RateLimitNewLocationsPerHour: getEnvInt("RATE_LIMIT_NEW_LOCATIONS_PER_HOUR", 5),
