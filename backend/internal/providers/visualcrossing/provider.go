@@ -45,18 +45,25 @@ type currentResponse struct {
 }
 
 type conditions struct {
-	DatetimeEpoch int64   `json:"datetimeEpoch"`
-	Temp          float64 `json:"temp"`
-	FeelsLike     float64 `json:"feelslike"`
-	Humidity      float64 `json:"humidity"`
-	Pressure      float64 `json:"pressure"`
-	WindSpeed     float64 `json:"windspeed"` // km/h under unitGroup=metric
-	WindDir       float64 `json:"winddir"`
-	Visibility    float64 `json:"visibility"`
-	PrecipProb    float64 `json:"precipprob"` // forecast-only per docs; expect 0 for current
-	Conditions    string  `json:"conditions"`
-	SunriseEpoch  int64   `json:"sunriseEpoch"`
-	SunsetEpoch   int64   `json:"sunsetEpoch"`
+	DatetimeEpoch int64    `json:"datetimeEpoch"`
+	Temp          float64  `json:"temp"`
+	FeelsLike     float64  `json:"feelslike"`
+	Humidity      float64  `json:"humidity"`
+	Pressure      float64  `json:"pressure"`
+	WindSpeed     float64  `json:"windspeed"` // km/h under unitGroup=metric
+	WindGust      *float64 `json:"windgust"`
+	WindDir       float64  `json:"winddir"`
+	Visibility    float64  `json:"visibility"`
+	CloudCover    *float64 `json:"cloudcover"`
+	Dew           *float64 `json:"dew"`
+	UVIndex       *float64 `json:"uvindex"`
+	Precip        *float64 `json:"precip"`
+	PrecipProb    float64  `json:"precipprob"` // forecast-only per docs; expect 0 for current
+	PrecipType    []string `json:"preciptype"`
+	Conditions    string   `json:"conditions"`
+	Source        string   `json:"source"`
+	SunriseEpoch  int64    `json:"sunriseEpoch"`
+	SunsetEpoch   int64    `json:"sunsetEpoch"`
 }
 
 func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) (*models.WeatherObservation, error) {
@@ -89,10 +96,14 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 		Pressure:     cc.Pressure,
 		WindSpeed:    cc.WindSpeed / 3.6, // km/h -> m/s
 		WindDir:      int(cc.WindDir),
+		WindGust:     scaleKPH(cc.WindGust),
+		CloudCover:   cc.CloudCover,
+		DewPoint:     cc.Dew,
 		Visibility:   cc.Visibility,
+		UVIndex:      cc.UVIndex,
 		// precipprob is forecast-only per Visual Crossing docs and is 0 on
 		// current conditions, so it is intentionally left nil here.
-		Condition:   mapCondition(cc.Conditions),
+		Condition:   mapConditions(cc.Conditions, cc.PrecipType),
 		IsDay:       isDayFromSun(cc.DatetimeEpoch, cc.SunriseEpoch, cc.SunsetEpoch),
 		Description: cc.Conditions,
 		RawResponse: raw,
@@ -104,18 +115,26 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 // dailyResponse mirrors the Timeline API's response shape with include=days.
 type dailyResponse struct {
 	ResolvedAddress string       `json:"resolvedAddress"`
+	Timezone        string       `json:"timezone"`
 	Tzoffset        float64      `json:"tzoffset"` // hours from UTC, e.g. 10 for Sydney
 	Days            []dailyEntry `json:"days"`
 }
 
 type dailyEntry struct {
-	DatetimeEpoch int64   `json:"datetimeEpoch"`
-	TempMax       float64 `json:"tempmax"`
-	TempMin       float64 `json:"tempmin"`
-	Humidity      float64 `json:"humidity"`
-	WindSpeed     float64 `json:"windspeed"` // km/h under unitGroup=metric
-	PrecipProb    float64 `json:"precipprob"`
-	Conditions    string  `json:"conditions"`
+	Datetime      string   `json:"datetime"`
+	DatetimeEpoch int64    `json:"datetimeEpoch"`
+	TempMax       float64  `json:"tempmax"`
+	TempMin       float64  `json:"tempmin"`
+	Humidity      float64  `json:"humidity"`
+	WindSpeed     float64  `json:"windspeed"` // km/h under unitGroup=metric
+	WindGust      *float64 `json:"windgust"`
+	CloudCover    *float64 `json:"cloudcover"`
+	Dew           *float64 `json:"dew"`
+	UVIndex       *float64 `json:"uvindex"`
+	PrecipProb    float64  `json:"precipprob"`
+	PrecipType    []string `json:"preciptype"`
+	Conditions    string   `json:"conditions"`
+	Source        string   `json:"source"`
 }
 
 // FetchForecast retrieves the default forecast window (next 15 days) and
@@ -137,22 +156,40 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 	}
 
 	offsetSeconds := int(parsed.Tzoffset * 3600)
+	loc := time.UTC
+	if parsed.Timezone != "" {
+		if l, err := time.LoadLocation(parsed.Timezone); err == nil {
+			loc = l
+		}
+	}
 	forecast := &models.ProviderForecast{
-		Location:         models.Location{City: resolveCityName(req.City, parsed.ResolvedAddress)},
+		Location:         models.Location{City: resolveCityName(req.City, parsed.ResolvedAddress), Timezone: parsed.Timezone},
 		Provider:         providerName,
 		RawResponse:      raw,
 		FetchedAt:        time.Now().UTC(),
 		UTCOffsetSeconds: &offsetSeconds,
 	}
 	for _, d := range entries {
+		var date time.Time
+		localDate := d.Datetime
+		if d.Datetime != "" {
+			if parsedDate, err := time.ParseInLocation("2006-01-02", d.Datetime, loc); err == nil {
+				date = parsedDate.UTC()
+			}
+		}
+		if date.IsZero() {
+			date = time.Unix(d.DatetimeEpoch, 0).UTC()
+			localDate = date.Format("2006-01-02")
+		}
 		forecast.Days = append(forecast.Days, models.DailyForecast{
-			Date:        time.Unix(d.DatetimeEpoch, 0).UTC(),
+			Date:        date,
+			LocalDate:   localDate,
 			TempMin:     d.TempMin,
 			TempMax:     d.TempMax,
 			Humidity:    int(d.Humidity),
 			WindSpeed:   d.WindSpeed / 3.6,
 			PrecipProb:  d.PrecipProb / 100,
-			Condition:   mapCondition(d.Conditions),
+			Condition:   mapConditions(d.Conditions, d.PrecipType),
 			Description: d.Conditions,
 		})
 	}
@@ -215,15 +252,37 @@ func (p *Provider) get(ctx context.Context, reqURL string) ([]byte, error) {
 // mapCondition normalises Visual Crossing's free-text "conditions" field
 // (e.g. "Rain, Partially cloudy") into our shared WeatherCondition enum.
 func mapCondition(text string) models.WeatherCondition {
+	return mapConditions(text, nil)
+}
+
+// mapConditions uses the explicit preciptype array when present (rain, snow,
+// freezingrain, ice) to avoid keyword ambiguities around wintry mixtures.
+func mapConditions(text string, precipTypes []string) models.WeatherCondition {
 	t := strings.ToLower(text)
-	switch {
-	case strings.Contains(t, "thunder"):
+	if strings.Contains(t, "thunder") {
 		return models.ConditionThunder
-	case strings.Contains(t, "ice"), strings.Contains(t, "sleet"):
+	}
+	hasRain, hasSnow, hasFreezing := false, false, false
+	for _, pt := range precipTypes {
+		switch strings.ToLower(pt) {
+		case "rain":
+			hasRain = true
+		case "snow":
+			hasSnow = true
+		case "freezingrain", "ice", "sleet":
+			hasFreezing = true
+		}
+	}
+	switch {
+	case hasFreezing, strings.Contains(t, "freezing"), strings.Contains(t, "sleet"),
+		strings.Contains(t, "ice"), strings.Contains(t, "wintry"):
 		return models.ConditionSleet
-	case strings.Contains(t, "snow"):
+	case (hasRain && hasSnow) || strings.Contains(t, "mix"):
+		return models.ConditionSleet
+	case hasSnow || strings.Contains(t, "snow"), strings.Contains(t, "blizzard"):
 		return models.ConditionSnow
-	case strings.Contains(t, "rain"), strings.Contains(t, "drizzle"):
+	case hasRain || strings.Contains(t, "rain"), strings.Contains(t, "drizzle"),
+		strings.Contains(t, "shower"):
 		return models.ConditionRain
 	case strings.Contains(t, "fog"), strings.Contains(t, "mist"), strings.Contains(t, "haze"):
 		return models.ConditionFog
@@ -234,6 +293,13 @@ func mapCondition(text string) models.WeatherCondition {
 	default:
 		return models.ConditionUnknown
 	}
+}
+
+func scaleKPH(v *float64) *float64 {
+	if v == nil {
+		return nil
+	}
+	return providers.FloatPtr(*v / 3.6)
 }
 
 // isDayFromSun derives day/night from the observation time against that
@@ -259,10 +325,11 @@ type hourlyResponse struct {
 }
 
 type hourEntry struct {
-	DatetimeEpoch int64   `json:"datetimeEpoch"`
-	Temp          float64 `json:"temp"`
-	PrecipProb    float64 `json:"precipprob"`
-	Conditions    string  `json:"conditions"`
+	DatetimeEpoch int64    `json:"datetimeEpoch"`
+	Temp          float64  `json:"temp"`
+	PrecipProb    float64  `json:"precipprob"`
+	PrecipType    []string `json:"preciptype"`
+	Conditions    string   `json:"conditions"`
 }
 
 // FetchHourly retrieves hourly data for the default forecast window (Visual
@@ -292,7 +359,7 @@ func (p *Provider) FetchHourly(ctx context.Context, req models.WeatherRequest) (
 				Time:        time.Unix(h.DatetimeEpoch, 0).UTC(),
 				Temperature: h.Temp,
 				PrecipProb:  h.PrecipProb / 100,
-				Condition:   mapCondition(h.Conditions),
+				Condition:   mapConditions(h.Conditions, h.PrecipType),
 				Description: h.Conditions,
 			})
 		}

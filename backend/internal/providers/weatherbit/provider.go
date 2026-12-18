@@ -51,12 +51,17 @@ type currentResponse struct {
 		AppTemp     float64           `json:"app_temp"`
 		RH          int               `json:"rh"`
 		Pres        float64           `json:"pres"`
+		Slp         float64           `json:"slp"`
 		WindSpd     float64           `json:"wind_spd"`
 		WindDir     int               `json:"wind_dir"`
+		Gust        *float64          `json:"gust"`
+		Clouds      float64           `json:"clouds"`
+		Dewpt       float64           `json:"dewpt"`
 		Vis         float64           `json:"vis"`
 		UV          float64           `json:"uv"`
 		Precip      float64           `json:"precip"`
 		Pod         string            `json:"pod"` // "d" or "n"
+		Sources     []string          `json:"sources"`
 		Weather     weatherDescriptor `json:"weather"`
 		CityName    string            `json:"city_name"`
 		CountryCode string            `json:"country_code"`
@@ -100,11 +105,14 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 		FeelsLike:    d.AppTemp,
 		HasFeelsLike: true,
 		Humidity:     d.RH,
-		Pressure:     d.Pres,
+		Pressure:     seaLevelPressure(d.Slp, d.Pres),
 		WindSpeed:    d.WindSpd,
 		WindDir:      d.WindDir,
+		WindGust:     d.Gust,
+		CloudCover:   providers.FloatPtr(d.Clouds),
+		DewPoint:     providers.FloatPtr(d.Dewpt),
 		Visibility:   d.Vis,
-		UVIndex:      d.UV,
+		UVIndex:      providers.FloatPtr(d.UV),
 		// Current endpoint reports precipitation amount, not probability.
 		Condition:   mapWeatherCode(d.Weather.Code),
 		IsDay:       podIsDay(d.Pod),
@@ -147,6 +155,12 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 		return nil, fmt.Errorf("weatherbit: decode forecast response: %w", err)
 	}
 
+	loc := time.UTC
+	if parsed.Timezone != "" {
+		if l, err := time.LoadLocation(parsed.Timezone); err == nil {
+			loc = l
+		}
+	}
 	forecast := &models.ProviderForecast{
 		Location: models.Location{
 			City:      parsed.CityName,
@@ -159,12 +173,13 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 		FetchedAt:   time.Now().UTC(),
 	}
 	for _, entry := range parsed.Data {
-		date, err := time.Parse("2006-01-02", entry.ValidDate)
+		localMidnight, err := time.ParseInLocation("2006-01-02", entry.ValidDate, loc)
 		if err != nil {
 			continue
 		}
 		forecast.Days = append(forecast.Days, models.DailyForecast{
-			Date:        date,
+			Date:        localMidnight.UTC(),
+			LocalDate:   entry.ValidDate,
 			TempMin:     entry.MinTemp,
 			TempMax:     entry.MaxTemp,
 			Humidity:    entry.RH,
@@ -292,4 +307,13 @@ func podIsDay(pod string) *bool {
 
 func (p *Provider) Configured() bool {
 	return p.apiKey != ""
+}
+
+// seaLevelPressure prefers the mean-sea-level field and falls back to the
+// station pressure when it is unavailable.
+func seaLevelPressure(slp, station float64) float64 {
+	if slp > 0 {
+		return slp
+	}
+	return station
 }

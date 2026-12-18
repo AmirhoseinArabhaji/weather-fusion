@@ -40,16 +40,20 @@ type currentResponse struct {
 	Timezone         string  `json:"timezone"`
 	UTCOffsetSeconds int     `json:"utc_offset_seconds"`
 	Current          struct {
-		Time                string  `json:"time"`
-		Temperature2m       float64 `json:"temperature_2m"`
-		RelativeHumidity2m  int     `json:"relative_humidity_2m"`
-		ApparentTemperature float64 `json:"apparent_temperature"`
-		WeatherCode         int     `json:"weather_code"`
-		WindSpeed10m        float64 `json:"wind_speed_10m"`
-		WindDirection10m    int     `json:"wind_direction_10m"`
-		PressureMsl         float64 `json:"pressure_msl"`
-		Visibility          float64 `json:"visibility"`
-		IsDay               int     `json:"is_day"` // 1 = day, 0 = night
+		Time                string   `json:"time"`
+		Temperature2m       float64  `json:"temperature_2m"`
+		RelativeHumidity2m  int      `json:"relative_humidity_2m"`
+		ApparentTemperature float64  `json:"apparent_temperature"`
+		WeatherCode         int      `json:"weather_code"`
+		WindSpeed10m        float64  `json:"wind_speed_10m"`
+		WindDirection10m    int      `json:"wind_direction_10m"`
+		PressureMsl         float64  `json:"pressure_msl"`
+		Visibility          float64  `json:"visibility"`
+		IsDay               int      `json:"is_day"` // 1 = day, 0 = night
+		WindGusts10m        *float64 `json:"wind_gusts_10m"`
+		CloudCover          *float64 `json:"cloud_cover"`
+		DewPoint2m          *float64 `json:"dew_point_2m"`
+		PrecipitationProb   *float64 `json:"precipitation_probability"`
 	} `json:"current"`
 }
 
@@ -99,6 +103,10 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 		Visibility:   parsed.Current.Visibility / 1000, // metres -> km
 		Condition:    mapWMOCode(parsed.Current.WeatherCode),
 		IsDay:        providers.BoolPtr(parsed.Current.IsDay == 1),
+		WindGust:     parsed.Current.WindGusts10m,
+		CloudCover:   parsed.Current.CloudCover,
+		DewPoint:     parsed.Current.DewPoint2m,
+		PrecipProb:   scaleProbPtr(parsed.Current.PrecipitationProb),
 		Description:  describeWMOCode(parsed.Current.WeatherCode),
 		RawResponse:  raw,
 		ObservedAt:   observedAt,
@@ -129,7 +137,8 @@ func (p *Provider) buildCurrentURL(lat, lon float64) string {
 	params.Set("latitude", fmt.Sprintf("%f", lat))
 	params.Set("longitude", fmt.Sprintf("%f", lon))
 	params.Set("current", "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,"+
-		"wind_speed_10m,wind_direction_10m,pressure_msl,visibility,is_day")
+		"wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl,visibility,is_day,"+
+		"cloud_cover,dew_point_2m,precipitation_probability")
 	params.Set("temperature_unit", "celsius")
 	params.Set("wind_speed_unit", "ms")
 	params.Set("timezone", "auto")
@@ -139,7 +148,8 @@ func (p *Provider) buildCurrentURL(lat, lon float64) string {
 // dailyResponse mirrors /v1/forecast's "daily" response shape — columnar
 // (one array per field, aligned by index), not an array of per-day objects.
 type dailyResponse struct {
-	UTCOffsetSeconds int `json:"utc_offset_seconds"`
+	Timezone         string `json:"timezone"`
+	UTCOffsetSeconds int    `json:"utc_offset_seconds"`
 	Daily            struct {
 		Time                        []string  `json:"time"`
 		WeatherCode                 []int     `json:"weather_code"`
@@ -176,30 +186,34 @@ func (p *Provider) FetchForecast(ctx context.Context, req models.WeatherRequest)
 	}
 
 	offset := parsed.UTCOffsetSeconds
+	loc := time.UTC
+	if parsed.Timezone != "" {
+		if l, err := time.LoadLocation(parsed.Timezone); err == nil {
+			loc = l
+		}
+	}
 	forecast := &models.ProviderForecast{
-		Location:         models.Location{City: city, Latitude: lat, Longitude: lon},
+		Location:         models.Location{City: city, Latitude: lat, Longitude: lon, Timezone: parsed.Timezone},
 		Provider:         providerName,
 		RawResponse:      raw,
 		FetchedAt:        time.Now().UTC(),
 		UTCOffsetSeconds: &offset,
 	}
 	for i, dateStr := range parsed.Daily.Time {
-		// Same "local wall-clock labeled UTC" shape as FetchCurrent — dateStr
-		// is a calendar date at the query location, not a UTC date. Since a
-		// bare date has no time-of-day, land it on local midnight converted to
-		// UTC (subtract the offset) rather than midnight UTC, so
-		// consensus.MergeDaily buckets it under the correct calendar day.
-		localMidnight, err := time.ParseInLocation("2006-01-02", dateStr, time.UTC)
+		// dateStr is a local calendar date at the query location. Compute the
+		// exact local-midnight UTC instant using the IANA timezone (DST-safe)
+		// and retain the local date for consensus alignment.
+		localMidnight, err := time.ParseInLocation("2006-01-02", dateStr, loc)
 		if err != nil {
 			continue
 		}
-		date := localMidnight.Add(-time.Duration(offset) * time.Second)
 		var humidity int
 		if i < len(parsed.Daily.RelativeHumidity2mMean) {
 			humidity = int(parsed.Daily.RelativeHumidity2mMean[i])
 		}
 		forecast.Days = append(forecast.Days, models.DailyForecast{
-			Date:        date,
+			Date:        localMidnight.UTC(),
+			LocalDate:   dateStr,
 			TempMin:     parsed.Daily.Temperature2mMin[i],
 			TempMax:     parsed.Daily.Temperature2mMax[i],
 			Humidity:    humidity,
@@ -394,6 +408,7 @@ func (p *Provider) buildHourlyURL(lat, lon float64, hours int) string {
 	params.Set("longitude", fmt.Sprintf("%f", lon))
 	params.Set("hourly", "temperature_2m,precipitation_probability,weather_code")
 	params.Set("temperature_unit", "celsius")
+	params.Set("wind_speed_unit", "ms")
 	params.Set("forecast_hours", fmt.Sprintf("%d", hours))
 	params.Set("timezone", "auto")
 	return fmt.Sprintf("%s/forecast?%s", p.baseURL, params.Encode())
@@ -401,4 +416,12 @@ func (p *Provider) buildHourlyURL(lat, lon float64, hours int) string {
 
 func (p *Provider) Configured() bool {
 	return true
+}
+
+// scaleProbPtr converts an optional 0-100 probability pointer to 0-1.
+func scaleProbPtr(v *float64) *float64 {
+	if v == nil {
+		return nil
+	}
+	return providers.FloatPtr(*v / 100)
 }

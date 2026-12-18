@@ -53,8 +53,14 @@ func TestBuildURLsUseCanonicalMetricUnits(t *testing.T) {
 	if cq.Get("temperature_unit") != "celsius" || cq.Get("wind_speed_unit") != "ms" {
 		t.Errorf("current query not canonical metric: %v", cq)
 	}
-	if contains(cq.Get("current"), "cloud_cover") {
-		t.Errorf("current query should not request unused cloud_cover: %s", cq.Get("current"))
+	for _, field := range []string{"cloud_cover", "dew_point_2m", "precipitation_probability", "wind_gusts_10m"} {
+		if !contains(cq.Get("current"), field) {
+			t.Errorf("current query missing %s: %s", field, cq.Get("current"))
+		}
+	}
+	hu, _ := url.Parse(p.buildHourlyURL(10, 20, 24))
+	if hu.Query().Get("wind_speed_unit") != "ms" {
+		t.Errorf("hourly query missing canonical wind unit: %v", hu.Query())
 	}
 }
 
@@ -68,6 +74,7 @@ func TestFetchForecastMapsHumidityAndLocalDates(t *testing.T) {
 			t.Errorf("request missing humidity field: %v", q)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
+			"timezone":           "Europe/Rome",
 			"utc_offset_seconds": 7200,
 			"daily": map[string]any{
 				"time":                          []string{"2026-09-07", "2026-09-08"},
@@ -102,6 +109,9 @@ func TestFetchForecastMapsHumidityAndLocalDates(t *testing.T) {
 	if fc.UTCOffsetSeconds == nil || *fc.UTCOffsetSeconds != 7200 {
 		t.Errorf("expected UTC offset 7200, got %v", fc.UTCOffsetSeconds)
 	}
+	if fc.Days[0].LocalDate != "2026-09-07" {
+		t.Errorf("expected LocalDate 2026-09-07, got %q", fc.Days[0].LocalDate)
+	}
 	if fc.Days[1].Condition != models.ConditionRain || fc.Days[1].PrecipProb != 0.8 {
 		t.Errorf("unexpected second day: %+v", fc.Days[1])
 	}
@@ -115,6 +125,8 @@ func TestFetchCurrentMapsObservedAtAndCoordinates(t *testing.T) {
 				"time": "2026-09-07T12:00", "temperature_2m": 21.5, "relative_humidity_2m": 60,
 				"apparent_temperature": 22.0, "weather_code": 0, "wind_speed_10m": 4.0,
 				"wind_direction_10m": 180, "pressure_msl": 1012, "visibility": 15000, "is_day": 1,
+				"wind_gusts_10m": 9.5, "cloud_cover": 35, "dew_point_2m": 12.5,
+				"precipitation_probability": 43,
 			},
 		})
 	}))
@@ -130,8 +142,14 @@ func TestFetchCurrentMapsObservedAtAndCoordinates(t *testing.T) {
 	if !obs.ObservedAt.Equal(want) {
 		t.Errorf("expected observed_at %v, got %v", want, obs.ObservedAt)
 	}
-	if obs.Temperature != 21.5 || !obs.HasFeelsLike || obs.Visibility != 15 || obs.PrecipProb != nil {
+	if obs.Temperature != 21.5 || !obs.HasFeelsLike || obs.Visibility != 15 {
 		t.Errorf("unexpected observation mapping: %+v", obs)
+	}
+	if obs.PrecipProb == nil || *obs.PrecipProb != 0.43 {
+		t.Errorf("expected real precipitation probability 0.43, got %v", obs.PrecipProb)
+	}
+	if obs.WindGust == nil || *obs.WindGust != 9.5 || obs.CloudCover == nil || *obs.CloudCover != 35 || obs.DewPoint == nil || *obs.DewPoint != 12.5 {
+		t.Errorf("expected gust/cloud/dewpoint mapped, got %+v", obs)
 	}
 	if obs.IsDay == nil || !*obs.IsDay {
 		t.Errorf("expected is_day true")

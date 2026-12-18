@@ -29,6 +29,10 @@ export function formatWind(metersPerSecond: number, units: TemperatureUnit): str
   return units === 'F' ? `${Math.round(metersPerSecond * 2.236936)} mph` : `${metersPerSecond.toFixed(1)} m/s`;
 }
 
+export function formatPressure(hPa: number, units: TemperatureUnit): string {
+  return units === 'F' ? `${(hPa * 0.0295299830714).toFixed(2)} inHg` : `${Math.round(hPa)} hPa`;
+}
+
 export function capitalize(value: string): string {
   return value.length > 0 ? value.charAt(0).toUpperCase() + value.slice(1) : value;
 }

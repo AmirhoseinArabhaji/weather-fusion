@@ -37,7 +37,14 @@ export interface ProviderRow {
   color: string;
   tempDisplay: string;
   humidity: number;
+  cloudPct: number | null;
   rainPct: number | null;
   rainBinary: boolean;
   rainOutlierColor: string;
+}
+
+export interface HeroMetric {
+  label: string;
+  value: string;
+  sub?: string;
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -50,9 +51,13 @@ type weatherResponse struct {
 	} `json:"main"`
 	Visibility float64 `json:"visibility"`
 	Wind       struct {
-		Speed float64 `json:"speed"`
-		Deg   int     `json:"deg"`
+		Speed float64  `json:"speed"`
+		Deg   int      `json:"deg"`
+		Gust  *float64 `json:"gust"`
 	} `json:"wind"`
+	Clouds struct {
+		All float64 `json:"all"`
+	} `json:"clouds"`
 	Dt  int64 `json:"dt"`
 	Sys struct {
 		Country string `json:"country"`
@@ -105,6 +110,8 @@ func (p *Provider) FetchCurrent(ctx context.Context, req models.WeatherRequest) 
 		Pressure:     parsed.Main.Pressure,
 		WindSpeed:    parsed.Wind.Speed,
 		WindDir:      parsed.Wind.Deg,
+		WindGust:     parsed.Wind.Gust,
+		CloudCover:   providers.FloatPtr(parsed.Clouds.All),
 		Visibility:   parsed.Visibility / 1000, // metres -> km
 		Condition:    condition,
 		IsDay:        isDay,
@@ -141,8 +148,21 @@ func (p *Provider) get(ctx context.Context, reqURL string) ([]byte, error) {
 // Sleet) is classified under OWM's "Snow" group but has its own id range, so
 // it's checked before falling back to the main-string switch.
 func mapCondition(id int, main string) models.WeatherCondition {
-	if id >= 611 && id <= 613 {
-		return models.ConditionSleet
+	switch {
+	case id == 511 || (id >= 611 && id <= 616):
+		return models.ConditionSleet // freezing rain, sleet, rain+snow mixes
+	case id >= 200 && id <= 232:
+		return models.ConditionThunder
+	case id >= 300 && id <= 321:
+		return models.ConditionRain
+	case id >= 500 && id <= 531:
+		return models.ConditionRain
+	case id >= 600 && id <= 622:
+		return models.ConditionSnow
+	case id >= 701 && id <= 762:
+		return models.ConditionFog // mist/smoke/haze/dust/fog/sand/ash
+	case id == 771 || id == 781:
+		return models.ConditionUnknown // squall/tornado have no matching enum
 	}
 	switch strings.ToLower(main) {
 	case "clear":
@@ -155,7 +175,7 @@ func mapCondition(id int, main string) models.WeatherCondition {
 		return models.ConditionSnow
 	case "thunderstorm":
 		return models.ConditionThunder
-	case "mist", "fog", "haze", "smoke", "dust", "sand", "ash", "squall", "tornado":
+	case "mist", "fog", "haze", "smoke", "dust", "sand", "ash":
 		return models.ConditionFog
 	default:
 		return models.ConditionUnknown
@@ -258,15 +278,15 @@ func (p *Provider) buildForecastURL(req models.WeatherRequest, cnt int) string {
 func groupIntoDailyForecast(entries []forecastEntry, offsetSeconds int) []models.DailyForecast {
 	type bucket struct {
 		date        time.Time
+		localDate   string
 		tempMin     float64
 		tempMax     float64
 		humiditySum int
-		windSum     float64
+		windMax     float64
 		popMax      float64
 		count       int
-		conditions  map[string]int
-		descByCond  map[string]string
-		sawSleetID  bool // any entry in this bucket had a sleet-range id (611-613)
+		conditions  map[models.WeatherCondition]int
+		descByCond  map[models.WeatherCondition]string
 	}
 
 	offset := time.Duration(offsetSeconds) * time.Second
@@ -279,16 +299,15 @@ func groupIntoDailyForecast(entries []forecastEntry, offsetSeconds int) []models
 		key := local.Format("2006-01-02")
 		b, ok := buckets[key]
 		if !ok {
-			// Representative Date = that local calendar day's midnight,
-			// converted back to its true UTC instant — same convention
-			// consensus.MergeDaily expects from every provider.
 			localMidnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
 			b = &bucket{
 				date:       localMidnight.Add(-offset),
+				localDate:  key,
 				tempMin:    e.Main.Temp,
 				tempMax:    e.Main.Temp,
-				conditions: map[string]int{},
-				descByCond: map[string]string{},
+				windMax:    e.Wind.Speed,
+				conditions: map[models.WeatherCondition]int{},
+				descByCond: map[models.WeatherCondition]string{},
 			}
 			buckets[key] = b
 			order = append(order, key)
@@ -300,53 +319,64 @@ func groupIntoDailyForecast(entries []forecastEntry, offsetSeconds int) []models
 			b.tempMax = e.Main.Temp
 		}
 		b.humiditySum += e.Main.Humidity
-		b.windSum += e.Wind.Speed
+		if e.Wind.Speed > b.windMax {
+			b.windMax = e.Wind.Speed
+		}
 		if e.Pop > b.popMax {
 			b.popMax = e.Pop
 		}
 		if len(e.Weather) > 0 {
-			main := e.Weather[0].Main
-			b.conditions[main]++
-			if _, seen := b.descByCond[main]; !seen {
-				b.descByCond[main] = e.Weather[0].Description
-			}
-			if id := e.Weather[0].ID; id >= 611 && id <= 613 {
-				b.sawSleetID = true
+			cond := mapCondition(e.Weather[0].ID, e.Weather[0].Main)
+			b.conditions[cond]++
+			if _, seen := b.descByCond[cond]; !seen {
+				b.descByCond[cond] = e.Weather[0].Description
 			}
 		}
 		b.count++
 	}
 
+	sort.Strings(order)
 	days := make([]models.DailyForecast, 0, len(order))
 	for _, key := range order {
 		b := buckets[key]
 
-		majorCondition, majorCount := "", 0
-		for cond, count := range b.conditions {
-			if count > majorCount {
-				majorCondition, majorCount = cond, count
+		majorCondition := models.ConditionUnknown
+		majorCount := 0
+		conds := make([]string, 0, len(b.conditions))
+		for cond := range b.conditions {
+			conds = append(conds, string(cond))
+		}
+		sort.Strings(conds)
+		hasKnown := false
+		for _, c := range conds {
+			if models.WeatherCondition(c) != models.ConditionUnknown {
+				hasKnown = true
+			}
+		}
+		for _, c := range conds {
+			cond := models.WeatherCondition(c)
+			if hasKnown && cond == models.ConditionUnknown {
+				continue
+			}
+			if b.conditions[cond] > majorCount ||
+				(b.conditions[cond] == majorCount && b.conditions[cond] > 0 && models.ConditionPriority(cond) > models.ConditionPriority(majorCondition)) {
+				majorCondition, majorCount = cond, b.conditions[cond]
 			}
 		}
 
 		var avgHumidity int
-		var avgWind float64
 		if b.count > 0 {
 			avgHumidity = b.humiditySum / b.count
-			avgWind = b.windSum / float64(b.count)
-		}
-
-		condition := mapCondition(0, majorCondition)
-		if majorCondition == "Snow" && b.sawSleetID {
-			condition = models.ConditionSleet
 		}
 		days = append(days, models.DailyForecast{
 			Date:        b.date,
+			LocalDate:   b.localDate,
 			TempMin:     b.tempMin,
 			TempMax:     b.tempMax,
 			Humidity:    avgHumidity,
-			WindSpeed:   avgWind,
+			WindSpeed:   b.windMax,
 			PrecipProb:  b.popMax,
-			Condition:   condition,
+			Condition:   majorCondition,
 			Description: b.descByCond[majorCondition],
 		})
 	}

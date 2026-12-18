@@ -122,8 +122,9 @@ func TestMajorityConditionDeterministicTie(t *testing.T) {
 		{Provider: "d", Temperature: 10, Condition: models.ConditionRain},
 	}
 	for i := 0; i < 50; i++ {
-		if got := majorityCondition(obs); got != models.ConditionClear {
-			t.Fatalf("iteration %d: expected deterministic tie-break Clear, got %s", i, got)
+		// Severity tie-break prefers precipitation over fair weather.
+		if got := majorityCondition(obs); got != models.ConditionRain {
+			t.Fatalf("iteration %d: expected deterministic tie-break Rain, got %s", i, got)
 		}
 	}
 }
@@ -152,5 +153,44 @@ func TestConfidenceScore(t *testing.T) {
 	scoreLow := confidenceScore(5, 5, 5.0)
 	if scoreLow >= scorePerfect {
 		t.Errorf("expected lower confidence for high stddev, got %f", scoreLow)
+	}
+}
+
+func TestMergeExtraOptionalFieldsAndUnknownConditionExclusion(t *testing.T) {
+	gust1, gust2 := 5.0, 9.0
+	cloud1 := 40.0
+	dew1, dew2 := 10.0, 14.0
+	uv1 := 4.0
+	obs := []*models.WeatherObservation{
+		{
+			Provider: "a", Temperature: 10, Condition: models.ConditionUnknown,
+			WindGust: &gust1, CloudCover: &cloud1, DewPoint: &dew1, Pressure: 1010, UVIndex: &uv1,
+		},
+		{
+			Provider: "b", Temperature: 12, Condition: models.ConditionClear,
+			WindGust: &gust2, DewPoint: &dew2, Pressure: 1012,
+		},
+		{
+			Provider: "met.no", Temperature: 14, Condition: models.ConditionClear,
+		},
+	}
+	res := Merge(obs, 3)
+	if res.Condition != models.ConditionClear {
+		t.Errorf("expected unknown condition excluded from majority, got %s", res.Condition)
+	}
+	if res.WindGust == nil || math.Abs(*res.WindGust-7.0) > 1e-6 {
+		t.Errorf("expected gust avg 7.0, got %v", res.WindGust)
+	}
+	if res.CloudCover == nil || *res.CloudCover != 40 {
+		t.Errorf("expected cloud cover 40, got %v", res.CloudCover)
+	}
+	if res.DewPoint == nil || math.Abs(*res.DewPoint-12.0) > 1e-6 {
+		t.Errorf("expected dew point avg 12.0, got %v", res.DewPoint)
+	}
+	if res.Pressure == nil || math.Abs(*res.Pressure-1011.0) > 1e-6 {
+		t.Errorf("expected pressure avg 1011, got %v", res.Pressure)
+	}
+	if res.UVIndex == nil || *res.UVIndex != 4 {
+		t.Errorf("expected UV 4, got %v", res.UVIndex)
 	}
 }

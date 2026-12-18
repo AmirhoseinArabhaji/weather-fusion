@@ -63,6 +63,9 @@ export default function ProviderSignals({ t, rows, note, loading }: ProviderSign
               <div>
                 <div style={{ fontFamily: mono, fontSize: 13, fontWeight: 600, color: t.text }}>{p.tempDisplay}</div>
                 <div style={{ fontFamily: mono, fontSize: 10, color: t.text3 }}>{p.humidity}% hum</div>
+                {p.cloudPct != null && (
+                  <div style={{ fontFamily: mono, fontSize: 10, color: t.text3 }}>{p.cloudPct}% cloud</div>
+                )}
               </div>
               <div aria-hidden="true" style={{ height: 6, background: t.trackBg, borderRadius: 4, overflow: 'hidden' }}>
                 <div

@@ -28,6 +28,11 @@ func Merge(observations []*models.WeatherObservation, totalProviders int) *model
 	}
 	avgHumidity := avgField(observations, func(o *models.WeatherObservation) float64 { return float64(o.Humidity) })
 	avgWind := avgField(observations, func(o *models.WeatherObservation) float64 { return o.WindSpeed })
+	avgGust := avgPtr(observations, func(o *models.WeatherObservation) *float64 { return o.WindGust })
+	avgCloud := avgPtr(observations, func(o *models.WeatherObservation) *float64 { return o.CloudCover })
+	avgDew := avgPtr(observations, func(o *models.WeatherObservation) *float64 { return o.DewPoint })
+	avgUV := avgPtr(observations, func(o *models.WeatherObservation) *float64 { return o.UVIndex })
+	avgPressure := avgPressure(observations)
 	avgPrecip := avgPrecipProb(observations)
 	condition := majorityCondition(observations)
 	confidence := confidenceScore(len(observations), totalProviders, stdDev)
@@ -39,6 +44,11 @@ func Merge(observations []*models.WeatherObservation, totalProviders int) *model
 		TempStdDev:  stdDev,
 		Humidity:    avgHumidity,
 		WindSpeed:   avgWind,
+		WindGust:    avgGust,
+		CloudCover:  avgCloud,
+		DewPoint:    avgDew,
+		Pressure:    avgPressure,
+		UVIndex:     avgUV,
 		PrecipProb:  avgPrecip,
 		Condition:   condition,
 		IsDay:       majorityIsDay(observations),
@@ -46,6 +56,44 @@ func Merge(observations []*models.WeatherObservation, totalProviders int) *model
 		Providers:   dereferenceAll(observations),
 		GeneratedAt: time.Now().UTC(),
 	}
+}
+
+// avgPtr averages an optional pointer field across providers, returning nil
+// when no provider supplied a value.
+func avgPtr(obs []*models.WeatherObservation, get func(*models.WeatherObservation) *float64) *float64 {
+	var sum float64
+	var n int
+	for _, o := range obs {
+		v := get(o)
+		if v == nil {
+			continue
+		}
+		sum += *v
+		n++
+	}
+	if n == 0 {
+		return nil
+	}
+	v := sum / float64(n)
+	return &v
+}
+
+// avgPressure averages sea-level pressure readings, ignoring missing/zero values.
+func avgPressure(obs []*models.WeatherObservation) *float64 {
+	var sum float64
+	var n int
+	for _, o := range obs {
+		if o.Pressure <= 0 {
+			continue
+		}
+		sum += o.Pressure
+		n++
+	}
+	if n == 0 {
+		return nil
+	}
+	v := sum / float64(n)
+	return &v
 }
 
 // bestLocation merges city/country/timezone independently across observations:

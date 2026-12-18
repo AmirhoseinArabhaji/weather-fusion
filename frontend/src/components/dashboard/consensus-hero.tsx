@@ -2,7 +2,7 @@
 
 import type { ThemeTokens } from '../dashboard-theme';
 import type { ConfidenceResult } from '@/lib/dashboard-utils';
-import type { IconComponent } from './types';
+import type { HeroMetric, IconComponent } from './types';
 
 export interface ConsensusHeroProps {
   t: ThemeTokens;
@@ -15,6 +15,7 @@ export interface ConsensusHeroProps {
   hasData: boolean;
   loading: boolean;
   conditionLine: string;
+  metrics: HeroMetric[];
   tempConfidence: ConfidenceResult;
   tempDetail: string;
   rainConfidence: ConfidenceResult;
@@ -79,6 +80,7 @@ export default function ConsensusHero({
   hasData,
   loading,
   conditionLine,
+  metrics,
   tempConfidence,
   tempDetail,
   rainConfidence,
@@ -223,6 +225,20 @@ export default function ConsensusHero({
         <div className="wf-hero-condition" style={{ color: t.heroSub }}>
           {conditionLine}
         </div>
+
+        {metrics.length > 0 && (
+          <dl className="wf-metrics-grid" aria-label="Consensus conditions detail">
+            {metrics.map((m) => (
+              <div key={m.label} className="wf-metric">
+                <dt style={{ color: t.heroLabel }}>{m.label}</dt>
+                <dd style={{ color: t.heroText }}>
+                  {m.value}
+                  {m.sub && <span style={{ color: t.heroSub }}>{m.sub}</span>}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
 
         <div className="wf-confidence-grid">
           <ConfidenceCard title="Temperature agreement" detail={tempDetail} data={tempConfidence} />

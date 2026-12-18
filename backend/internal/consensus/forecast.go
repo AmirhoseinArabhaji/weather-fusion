@@ -15,7 +15,6 @@ import (
 func MergeDaily(forecasts []*models.ProviderForecast) []models.DailyForecast {
 	type bucket struct {
 		date       time.Time
-		hasOffset  bool
 		tempMins   []float64
 		tempMaxs   []float64
 		humidities []float64
@@ -32,43 +31,30 @@ func MergeDaily(forecasts []*models.ProviderForecast) []models.DailyForecast {
 		if f == nil {
 			continue
 		}
-		// A "day" is inherently local to the query location, not UTC. Each
-		// provider that exposes its own UTC offset (open-meteo, visualcrossing,
-		// openweather) has already normalised its Date to "true UTC instant of
-		// local midnight" at the source — shifting by that same offset here
-		// recovers the correct calendar-date string for bucketing. A provider
-		// with no known offset (weatherapi, tomorrow.io) gets shift=0: its Date
-		// is trusted as already anchored the way it wants to be truncated —
-		// borrowing another provider's offset here would be wrong as often as
-		// right, since providers don't agree on whether "day" means UTC
-		// midnight or local midnight (confirmed: weatherapi's dates are
-		// UTC-midnight-anchored, so applying a negative offset to them shifted
-		// every entry back one full calendar day at a west-of-UTC location).
-		var shift time.Duration
-		if f.UTCOffsetSeconds != nil {
-			shift = time.Duration(*f.UTCOffsetSeconds) * time.Second
-		}
 		for _, d := range f.Days {
-			shifted := d.Date.Add(shift)
-			key := shifted.Format("2006-01-02")
+			key := d.LocalDate
+			date := d.Date
+			if key == "" {
+				// Fallback for providers without an explicit local date: use
+				// the response UTC offset (if any) to recover the local day.
+				var shift time.Duration
+				if f.UTCOffsetSeconds != nil {
+					shift = time.Duration(*f.UTCOffsetSeconds) * time.Second
+				}
+				shifted := d.Date.Add(shift)
+				key = shifted.Format("2006-01-02")
+				localMidnight := time.Date(shifted.Year(), shifted.Month(), shifted.Day(), 0, 0, 0, 0, time.UTC)
+				date = localMidnight.Add(-shift)
+			}
 			b, ok := buckets[key]
 			if !ok {
-				// Same convention as the per-provider Date values feeding this:
-				// the instant stored is local midnight at the query location,
-				// expressed as its true UTC equivalent.
-				localMidnight := time.Date(shifted.Year(), shifted.Month(), shifted.Day(), 0, 0, 0, 0, time.UTC)
 				b = &bucket{
-					date:       localMidnight.Add(-shift),
-					hasOffset:  f.UTCOffsetSeconds != nil,
+					date:       date,
 					conditions: map[models.WeatherCondition]int{},
 					descByCond: map[models.WeatherCondition]string{},
 				}
 				buckets[key] = b
 				order = append(order, key)
-			} else if !b.hasOffset && f.UTCOffsetSeconds != nil {
-				localMidnight := time.Date(shifted.Year(), shifted.Month(), shifted.Day(), 0, 0, 0, 0, time.UTC)
-				b.date = localMidnight.Add(-shift)
-				b.hasOffset = true
 			}
 			b.tempMins = append(b.tempMins, d.TempMin)
 			b.tempMaxs = append(b.tempMaxs, d.TempMax)
@@ -96,6 +82,7 @@ func MergeDaily(forecasts []*models.ProviderForecast) []models.DailyForecast {
 
 		result = append(result, models.DailyForecast{
 			Date:        b.date,
+			LocalDate:   key,
 			TempMin:     mean(b.tempMins),
 			TempMax:     mean(b.tempMaxs),
 			TempSpread:  spread,
@@ -209,11 +196,19 @@ func maxOf(vals []float64) float64 {
 	return m
 }
 
-// majorityOf picks the most frequently reported condition. Ties are broken
-// deterministically by condition name instead of Go map iteration order.
+// majorityOf picks the most frequently reported condition. Unknown conditions
+// are ignored whenever at least one provider reported a known condition, and
+// ties are broken deterministically by condition name instead of Go map order.
 func majorityOf(counts map[models.WeatherCondition]int) models.WeatherCondition {
 	keys := make([]string, 0, len(counts))
-	for cond := range counts {
+	hasKnown := false
+	for cond, count := range counts {
+		if count <= 0 {
+			continue
+		}
+		if cond != models.ConditionUnknown {
+			hasKnown = true
+		}
 		keys = append(keys, string(cond))
 	}
 	sort.Strings(keys)
@@ -221,7 +216,10 @@ func majorityOf(counts map[models.WeatherCondition]int) models.WeatherCondition 
 	var max int
 	for _, key := range keys {
 		cond := models.WeatherCondition(key)
-		if counts[cond] > max {
+		if hasKnown && cond == models.ConditionUnknown {
+			continue
+		}
+		if counts[cond] > max || (counts[cond] == max && counts[cond] > 0 && models.ConditionPriority(cond) > models.ConditionPriority(best)) {
 			best, max = cond, counts[cond]
 		}
 	}
