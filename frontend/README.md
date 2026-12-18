@@ -10,6 +10,7 @@ Next.js (App Router) frontend for Weather Fusion. Streams provider results, cons
 - **Vitest** — unit tests
 - Custom responsive CSS (no Tailwind/PostCSS)
 - `weather-icons-react` for condition icons
+- Self-hosted Space Grotesk / JetBrains Mono variable fonts (OFL licences in `public/fonts/`)
 
 ---
 
