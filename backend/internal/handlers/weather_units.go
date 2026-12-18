@@ -18,6 +18,12 @@ func convertObservation(o *models.WeatherObservation, u string) *models.WeatherO
 	cp.Temperature = units.Temp(o.Temperature, u)
 	cp.FeelsLike = units.Temp(o.FeelsLike, u)
 	cp.WindSpeed = units.Wind(o.WindSpeed, u)
+	if o.WindGust != nil {
+		cp.WindGust = providersFloatPtr(units.Wind(*o.WindGust, u))
+	}
+	if o.DewPoint != nil {
+		cp.DewPoint = providersFloatPtr(units.Temp(*o.DewPoint, u))
+	}
 	cp.Visibility = units.Distance(o.Visibility, u)
 	return &cp
 }
@@ -68,6 +74,12 @@ func convertConsensus(r *models.ConsensusResult, u string) *models.ConsensusResu
 	cp.FeelsLike = units.Temp(r.FeelsLike, u)
 	cp.TempStdDev = units.TempDelta(r.TempStdDev, u)
 	cp.WindSpeed = units.Wind(r.WindSpeed, u)
+	if r.WindGust != nil {
+		cp.WindGust = providersFloatPtr(units.Wind(*r.WindGust, u))
+	}
+	if r.DewPoint != nil {
+		cp.DewPoint = providersFloatPtr(units.Temp(*r.DewPoint, u))
+	}
 	return &cp
 }
 
@@ -103,3 +115,5 @@ func convertSummarizeRequest(req llm.SummarizeRequest, u string) llm.SummarizeRe
 	}
 	return req
 }
+
+func providersFloatPtr(v float64) *float64 { return &v }

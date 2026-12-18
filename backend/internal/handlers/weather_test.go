@@ -786,3 +786,66 @@ func TestSpoofedForwardedForIgnoredWithoutTrustedProxy(t *testing.T) {
 		t.Errorf("expected spoofed XFF to be ignored (429), got %d", resp.StatusCode)
 	}
 }
+
+func TestLocationMetaEnrichmentCachesTimezoneAndElevation(t *testing.T) {
+	metaCalls := 0
+	metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		metaCalls++
+		_ = json.NewEncoder(w).Encode(map[string]any{"timezone": "Europe/Rome", "elevation": 123.4})
+	}))
+	defer metaSrv.Close()
+
+	cfg := testConfig()
+	cfg.OpenMeteoBaseURL = metaSrv.URL
+	p := &fakeProvider{name: "alpha"}
+	geocoder := &fakeGeocoder{matches: []geocoding.LocationMatch{{Name: "Padua", Country: "Italy", Lat: 45.4, Lon: 11.9}}}
+	srv := newTestServer(t, cfg, []providers.WeatherProvider{p}, nil, geocoder, memory.New())
+
+	_, body := getBody(t, srv.URL+"/api/v1/weather/current?city=Padua")
+	events := parseSSE(t, body)
+	if !hasEvent(events, "consensus") {
+		t.Fatalf("expected consensus, got %v", eventNames(events))
+	}
+	consensusData := eventData(events, "consensus")
+	if !strings.Contains(consensusData, `"timezone":"Europe/Rome"`) {
+		t.Errorf("expected timezone fallback from meta enrichment, got %s", consensusData)
+	}
+	reqs := p.requests()
+	if len(reqs) != 1 || reqs[0].Timezone != "Europe/Rome" || reqs[0].Elevation == nil || *reqs[0].Elevation != 123.4 {
+		t.Errorf("expected provider request enriched with timezone/elevation, got %+v", reqs)
+	}
+	if metaCalls != 1 {
+		t.Errorf("expected 1 meta call, got %d", metaCalls)
+	}
+
+	// Forecast for the same city reuses both the geocode and meta cache.
+	_, fbody := getBody(t, srv.URL+"/api/v1/weather/forecast?city=Padua&days=5")
+	if !hasEvent(parseSSE(t, fbody), "daily") {
+		t.Errorf("expected forecast daily event")
+	}
+	if metaCalls != 1 {
+		t.Errorf("expected cached meta lookup across endpoints, got %d calls", metaCalls)
+	}
+}
+
+func TestImperialConversionsIncludeNewOptionalFields(t *testing.T) {
+	p := &fakeProvider{name: "alpha", currentFn: func(context.Context, models.WeatherRequest) (*models.WeatherObservation, error) {
+		obs := defaultObservation("alpha", 20)
+		gust, dew, cloud, uv := 6.0, 10.0, 55.0, 4.0
+		obs.WindGust = &gust
+		obs.DewPoint = &dew
+		obs.CloudCover = &cloud
+		obs.UVIndex = &uv
+		obs.Pressure = 1015
+		return obs, nil
+	}}
+	srv := newTestServer(t, nil, []providers.WeatherProvider{p}, nil, &fakeGeocoder{}, nil)
+	_, body := getBody(t, srv.URL+"/api/v1/weather/current?lat=10&lon=20&units=imperial")
+	consensusData := eventData(parseSSE(t, body), "consensus")
+	if !strings.Contains(consensusData, `"wind_gust":13.421616`) || !strings.Contains(consensusData, `"dew_point":50`) {
+		t.Errorf("expected imperial gust/dew conversion, got %s", consensusData)
+	}
+	if !strings.Contains(consensusData, `"cloud_cover":55`) || !strings.Contains(consensusData, `"pressure":1015`) || !strings.Contains(consensusData, `"uv_index":4`) {
+		t.Errorf("expected unchanged cloud/pressure/uv fields, got %s", consensusData)
+	}
+}
