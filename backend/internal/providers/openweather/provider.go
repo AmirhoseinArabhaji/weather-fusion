@@ -358,7 +358,8 @@ func groupIntoDailyForecast(entries []forecastEntry, offsetSeconds int) []models
 			if hasKnown && cond == models.ConditionUnknown {
 				continue
 			}
-			if b.conditions[cond] > majorCount {
+			if b.conditions[cond] > majorCount ||
+				(b.conditions[cond] == majorCount && b.conditions[cond] > 0 && models.ConditionPriority(cond) > models.ConditionPriority(majorCondition)) {
 				majorCondition, majorCount = cond, b.conditions[cond]
 			}
 		}

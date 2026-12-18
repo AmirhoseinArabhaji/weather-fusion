@@ -150,8 +150,9 @@ func TestMajorityOfDeterministicTie(t *testing.T) {
 		models.ConditionClear:  2,
 	}
 	for i := 0; i < 50; i++ {
-		if got := majorityOf(counts); got != models.ConditionClear {
-			t.Fatalf("iteration %d: expected lexicographic tie-break clear, got %s", i, got)
+		// Severity tie-break prefers snow over cloud/clear on equal counts.
+		if got := majorityOf(counts); got != models.ConditionSnow {
+			t.Fatalf("iteration %d: expected severity tie-break snow, got %s", i, got)
 		}
 	}
 }

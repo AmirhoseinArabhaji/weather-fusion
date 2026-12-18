@@ -122,8 +122,9 @@ func TestMajorityConditionDeterministicTie(t *testing.T) {
 		{Provider: "d", Temperature: 10, Condition: models.ConditionRain},
 	}
 	for i := 0; i < 50; i++ {
-		if got := majorityCondition(obs); got != models.ConditionClear {
-			t.Fatalf("iteration %d: expected deterministic tie-break Clear, got %s", i, got)
+		// Severity tie-break prefers precipitation over fair weather.
+		if got := majorityCondition(obs); got != models.ConditionRain {
+			t.Fatalf("iteration %d: expected deterministic tie-break Rain, got %s", i, got)
 		}
 	}
 }

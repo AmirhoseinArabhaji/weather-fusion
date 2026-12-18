@@ -23,6 +23,30 @@ const (
 	ConditionUnknown WeatherCondition = "unknown"
 )
 
+// ConditionPriority returns a severity-style ranking used only for
+// deterministic tie-breaking in consensus votes: significant weather wins
+// over fair weather when provider counts tie.
+func ConditionPriority(c WeatherCondition) int {
+	switch c {
+	case ConditionThunder:
+		return 7
+	case ConditionSnow:
+		return 6
+	case ConditionSleet:
+		return 5
+	case ConditionRain:
+		return 4
+	case ConditionFog:
+		return 3
+	case ConditionCloudy:
+		return 2
+	case ConditionClear:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // Location is a geographic point resolved from a city name or coordinates.
 type Location struct {
 	City      string  `json:"city"`
