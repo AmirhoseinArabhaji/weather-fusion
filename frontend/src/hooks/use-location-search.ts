@@ -10,53 +10,70 @@ const MIN_QUERY_LENGTH = 2;
 export interface LocationSearchState {
   results: LocationMatch[];
   loading: boolean;
+  error: string | null;
+}
+
+interface SearchEnvelope {
+  data?: LocationMatch[];
+  error?: { message?: string };
 }
 
 /**
  * Debounced place-name search backed by GET /api/v1/locations/search
- * (backend-proxied Photon geocoding — see backend/internal/geocoding).
- * Empty/short queries return no results without hitting the network.
+ * (backend-proxied cached Photon geocoding — see backend/internal/geocoding).
+ * Aborts stale requests and surfaces loading/error state.
  */
 export function useLocationSearch(query: string): LocationSearchState {
   const [results, setResults] = useState<LocationMatch[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const trimmed = query.trim();
-    let cancelled = false;
+    const controller = new AbortController();
 
-    // setState deferred into this async body (not called synchronously at
-    // the top of the effect) — same shape as use-location.ts's resolveSaved.
+    if (trimmed.length < MIN_QUERY_LENGTH) {
+      queueMicrotask(() => {
+        if (controller.signal.aborted) return;
+        setResults([]);
+        setLoading(false);
+        setError(null);
+      });
+      return () => controller.abort();
+    }
+
+    queueMicrotask(() => {
+      if (controller.signal.aborted) return;
+      setLoading(true);
+      setError(null);
+    });
+
     const run = async () => {
-      if (trimmed.length < MIN_QUERY_LENGTH) {
-        if (!cancelled) {
-          setResults([]);
-          setLoading(false);
-        }
-        return;
-      }
-
-      if (!cancelled) setLoading(true);
-      await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_MS));
-      if (cancelled) return;
-
       try {
-        const res = await fetch(`${API_BASE_URL}/api/v1/locations/search?q=${encodeURIComponent(trimmed)}`);
-        const body: { data?: LocationMatch[] } = await res.json();
-        if (!cancelled) setResults(body.data ?? []);
-      } catch {
-        if (!cancelled) setResults([]);
+        const res = await fetch(
+          `${API_BASE_URL}/api/v1/locations/search?q=${encodeURIComponent(trimmed)}`,
+          { signal: controller.signal },
+        );
+        const body = (await res.json().catch(() => null)) as SearchEnvelope | null;
+        if (!res.ok) {
+          throw new Error(body?.error?.message ?? `Search failed (${res.status})`);
+        }
+        if (!controller.signal.aborted) setResults(body?.data ?? []);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setResults([]);
+        setError(err instanceof Error && err.message ? err.message : 'Could not load place suggestions.');
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
 
-    void run();
-
+    const timer = setTimeout(() => void run(), DEBOUNCE_MS);
     return () => {
-      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
     };
   }, [query]);
 
-  return { results, loading };
+  return { results, loading, error };
 }
