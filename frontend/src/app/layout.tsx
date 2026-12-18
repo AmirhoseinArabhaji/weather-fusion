@@ -1,13 +1,7 @@
-import type { Metadata } from 'next';
-import { Inter, JetBrains_Mono, Space_Grotesk } from 'next/font/google';
+import type { Metadata, Viewport } from 'next';
+import { JetBrains_Mono, Space_Grotesk } from 'next/font/google';
 import { GoogleAnalytics } from '@next/third-parties/google';
 import './globals.css';
-
-const inter = Inter({
-  subsets: ['latin'],
-  variable: '--font-inter',
-  display: 'swap',
-});
 
 const spaceGrotesk = Space_Grotesk({
   subsets: ['latin'],
@@ -23,28 +17,45 @@ const jetbrainsMono = JetBrains_Mono({
   display: 'swap',
 });
 
+const description =
+  'Weather Fusion compares forecasts from multiple weather providers, measures how much they agree, and explains the consensus in plain language.';
+
 export const metadata: Metadata = {
   title: {
-    default: 'Weather Intelligence Platform',
-    template: '%s | Weather Intelligence',
+    default: 'Weather Fusion — Multi-provider weather consensus',
+    template: '%s | Weather Fusion',
   },
-  description:
-    'Multi-provider weather intelligence platform with AI-powered insights and consensus forecasting.',
-  keywords: ['weather', 'forecast', 'AI', 'meteorology', 'analytics'],
+  description,
+  applicationName: 'Weather Fusion',
+  keywords: ['weather', 'forecast', 'consensus', 'multi-provider', 'AI', 'weather intelligence'],
   openGraph: {
     type: 'website',
     locale: 'en_US',
-    siteName: 'Weather Intelligence Platform',
+    siteName: 'Weather Fusion',
+    title: 'Weather Fusion — Multi-provider weather consensus',
+    description,
   },
+  twitter: {
+    card: 'summary',
+    title: 'Weather Fusion',
+    description,
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#f7f8fc' },
+    { media: '(prefers-color-scheme: dark)', color: '#12131e' },
+  ],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${inter.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable}`}>
-      <body className="bg-gray-950 text-gray-100 antialiased">{children}</body>
-      {process.env.NEXT_PUBLIC_GA_ID && (
-        <GoogleAnalytics gaId={process.env.NEXT_PUBLIC_GA_ID} />
-      )}
+    <html lang="en" className={`${spaceGrotesk.variable} ${jetbrainsMono.variable}`}>
+      <body>
+        {children}
+        {process.env.NEXT_PUBLIC_GA_ID && <GoogleAnalytics gaId={process.env.NEXT_PUBLIC_GA_ID} />}
+      </body>
     </html>
   );
 }

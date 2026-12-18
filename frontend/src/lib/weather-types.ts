@@ -12,23 +12,23 @@ export interface Location {
 }
 
 export interface WeatherObservation {
-  id: string;
   location: Location;
   provider: string;
-  temperature: number;
-  feels_like: number;
+  temperature: number; // °C (canonical API units)
+  feels_like: number; // °C
   humidity: number;
   pressure: number;
-  wind_speed: number;
+  wind_speed: number; // m/s
   wind_dir: number;
-  visibility: number;
+  visibility: number; // km
   uv_index: number;
-  precip_prob: number;
+  // null when the provider/endpoint does not expose a real probability.
+  precip_prob: number | null;
+  precip_prob_is_binary?: boolean;
   condition: WeatherCondition;
-  // Not every provider reports a day/night signal — see backend comments.
+  // Not every provider reports a day/night signal.
   is_day?: boolean;
   description: string;
-  raw_response: unknown;
   observed_at: string;
   fetched_at: string;
 }
@@ -40,11 +40,10 @@ export interface ConsensusResult {
   temp_std_dev: number;
   humidity: number;
   wind_speed: number;
-  precip_prob: number;
+  precip_prob?: number; // omitted when no provider reports a real value
   condition: WeatherCondition;
   is_day: boolean; // majority vote, defaults true when no provider reports one
   confidence: number;
-  providers: WeatherObservation[];
   generated_at: string;
 }
 
@@ -55,11 +54,12 @@ export interface ProviderEvent {
   error?: string;
 }
 
-// Sent separately from "consensus" — the LLM call runs after the numeric
-// data is already flushed, so this arrives a beat later (or with `error`).
+// Sent separately from "consensus" — carries either the LLM interpretation
+// or the deterministic fallback summary when the LLM is unavailable.
 export interface SummaryEvent {
   summary?: string;
   error?: string;
+  fallback?: boolean;
 }
 
 export interface DailyForecast {
@@ -81,8 +81,9 @@ export interface ProviderForecast {
   location: Location;
   provider: string;
   days: DailyForecast[];
-  raw_response: unknown;
   fetched_at: string;
+  utc_offset_seconds?: number;
+  precip_prob_is_binary?: boolean;
 }
 
 export interface HourlyForecast {
@@ -97,8 +98,9 @@ export interface ProviderHourlyForecast {
   location: Location;
   provider: string;
   hours: HourlyForecast[];
-  raw_response: unknown;
   fetched_at: string;
+  utc_offset_seconds?: number;
+  precip_prob_is_binary?: boolean;
 }
 
 // Merged hourly consensus — temp_min/temp_max are the spread across
