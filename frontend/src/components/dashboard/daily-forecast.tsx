@@ -1,46 +1,35 @@
 'use client';
 
-import type { ThemeTokens } from '../dashboard-theme';
-import type { DailyPoint } from './types';
+import type { ThemeTokens } from '@/components/dashboard-theme';
+import type { DailyItem } from './types';
 
 export interface DailyForecastProps {
   t: ThemeTokens;
-  dark: boolean;
-  items: DailyPoint[];
+  items: DailyItem[];
   loading: boolean;
   error: string | null;
 }
 
 export default function DailyForecast({ t, items, loading, error }: DailyForecastProps) {
   return (
-    <section aria-label="Daily outlook" style={{ marginBottom: 18 }}>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
-        <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600, letterSpacing: '-0.01em' }}>Daily outlook</h2>
-        <span style={{ fontFamily: 'var(--font-jetbrains-mono), JetBrains Mono, monospace', fontSize: 10.5, color: t.text3 }}>
-          5-day consensus · high / low
-        </span>
+    <section aria-label="Daily outlook" className="wf-daily-section">
+      <div className="wf-card-head wf-daily-head">
+        <div className="wf-card-title-wrap">
+          <h2 className="wf-card-title">Daily outlook</h2>
+          <span className="wf-card-sub" style={{ color: t.text3 }}>
+            5 days · high / low · range bar shows cross-provider spread
+          </span>
+        </div>
       </div>
 
       {loading && items.length === 0 ? (
         <div className="wf-daily-grid" aria-hidden="true">
           {Array.from({ length: 5 }, (_, i) => (
-            <div
-              key={i}
-              className="wf-skeleton wf-daily-skeleton"
-              style={{ borderRadius: 18, border: `1px solid ${t.border}` }}
-            />
+            <div key={i} className="wf-skeleton wf-skel-day" style={{ borderColor: t.border }} />
           ))}
         </div>
       ) : items.length === 0 ? (
-        <div
-          role="status"
-          style={{
-            fontFamily: 'var(--font-jetbrains-mono), JetBrains Mono, monospace',
-            fontSize: 12.5,
-            color: t.text3,
-            padding: '10px 0',
-          }}
-        >
+        <div role="status" className="wf-empty" style={{ color: t.text3 }}>
           {error ?? 'No daily forecast data returned for this location.'}
         </div>
       ) : (
@@ -51,44 +40,56 @@ export default function DailyForecast({ t, items, loading, error }: DailyForecas
               <article
                 key={d.key}
                 aria-label={`${d.dayLabel}: high ${d.highDisplay}, low ${d.lowDisplay}, rain ${d.rain}%, ${d.condition}`}
+                className={`wf-day${d.isToday ? ' is-today' : ''}`}
                 style={{
                   background: t.glass,
-                  border: `1px solid ${t.border}`,
-                  borderRadius: 18,
-                  padding: 20,
-                  position: 'relative',
-                  overflow: 'hidden',
+                  borderColor: d.isToday ? d.rainColor : t.border,
+                  boxShadow: d.isToday ? `0 0 0 1px ${d.rainColor}33` : undefined,
+                  ['--wf-day-accent' as string]: d.rainColor,
                 }}
               >
-                <div aria-hidden="true" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, background: d.rainColor, opacity: 0.85 }} />
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                    <Icon size={18} color={t.text3} />
-                    <div style={{ fontSize: 13.5, fontWeight: 600, color: t.text }}>{d.dayLabel}</div>
-                  </div>
-                  <div style={{ fontFamily: 'var(--font-jetbrains-mono), JetBrains Mono, monospace', fontSize: 10.5, fontWeight: 600, color: d.rainColor }}>
+                <div className="wf-day-top">
+                  <span className="wf-day-label" style={{ color: t.text }}>
+                    {d.dayLabel}
+                  </span>
+                  <span className="wf-day-rain" style={{ color: d.rainColor }}>
                     {d.rain}%
+                  </span>
+                </div>
+                <div className="wf-day-body">
+                  <div>
+                    <div className="wf-day-temps">
+                      <span style={{ color: t.text }}>{d.highDisplay}</span>
+                      <span style={{ color: t.text3 }}>{d.lowDisplay}</span>
+                    </div>
+                    <div className="wf-day-condition" style={{ color: t.text2 }}>
+                      {d.condition}
+                    </div>
                   </div>
+                  <span className="wf-day-icon" style={{ background: t.bg, color: t.text2 }}>
+                    <Icon size={24} color={t.text2} />
+                  </span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: 9 }}>
-                  <div style={{ fontSize: 27, fontWeight: 600, letterSpacing: '-0.02em' }}>{d.highDisplay}</div>
-                  <div style={{ fontFamily: 'var(--font-jetbrains-mono), JetBrains Mono, monospace', fontSize: 14, color: t.text3 }}>{d.lowDisplay}</div>
-                </div>
-                <div style={{ fontSize: 12.5, color: t.text3, marginTop: 10 }}>{d.condition}</div>
-                {d.spreadDisplay && (
-                  <div
+
+                <div className="wf-day-range" aria-hidden="true" style={{ background: t.trackBg }}>
+                  <span
                     style={{
-                      fontFamily: 'var(--font-jetbrains-mono), JetBrains Mono, monospace',
-                      fontSize: 10.5,
-                      color: t.text3,
-                      marginTop: 6,
+                      left: `${d.lowPos}%`,
+                      width: `${Math.max(d.highPos - d.lowPos, 4)}%`,
+                      background: `linear-gradient(90deg, ${d.rainColor}aa, ${d.rainColor})`,
                     }}
-                  >
-                    Provider spread {d.spreadDisplay}
-                  </div>
-                )}
-                <div style={{ height: 4, background: t.trackBg, borderRadius: 3, marginTop: 12, overflow: 'hidden' }} aria-hidden="true">
-                  <div style={{ height: '100%', background: d.rainColor, borderRadius: 3, width: `${d.rain}%` }} />
+                  />
+                </div>
+
+                <div className="wf-day-foot">
+                  {d.spreadDisplay ? (
+                    <span title="Difference between providers' high/low forecasts">Provider spread {d.spreadDisplay}</span>
+                  ) : (
+                    <span>Single provider</span>
+                  )}
+                </div>
+                <div className="wf-day-rainbar" aria-hidden="true" style={{ background: t.trackBg }}>
+                  <span style={{ width: `${d.rain}%`, background: d.rainColor }} />
                 </div>
               </article>
             );

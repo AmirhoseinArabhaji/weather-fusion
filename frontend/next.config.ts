@@ -8,6 +8,15 @@ const nextConfig: NextConfig = {
   // machine, different origin as far as this check is concerned) silently
   // kills hydration: the SSR HTML loads, but no script ever runs.
   allowedDevOrigins: ['127.0.0.1', 'localhost'],
+  async redirects() {
+    return [
+      {
+        source: '/new-look',
+        destination: '/',
+        permanent: true,
+      },
+    ];
+  },
   async headers() {
     return [
       {
