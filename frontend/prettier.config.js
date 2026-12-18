@@ -7,7 +7,6 @@ const config = {
   printWidth: 100,
   bracketSpacing: true,
   arrowParens: 'always',
-  plugins: ['prettier-plugin-tailwindcss'],
 };
 
 module.exports = config;
