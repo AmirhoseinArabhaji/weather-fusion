@@ -21,10 +21,8 @@ frontend/
 ├── src/
 │   ├── app/                  App Router pages, layout, global CSS
 │   ├── components/
-│   │   ├── dashboard/        Header, hero, AI panel, hourly/daily, provider rail/signals, notices
-│   │   ├── new-look/         /new-look preview presentation + scoped stylesheet
+│   │   ├── dashboard/        Header, consensus hero, AI panel, hourly/daily, provider comparison, styles
 │   │   ├── dashboard-theme.ts
-│   │   ├── design-switch-link.tsx
 │   │   ├── location-autocomplete.tsx
 │   │   ├── toast.tsx
 │   │   └── weather-dashboard.tsx
@@ -46,7 +44,7 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000). The backend must be running (default `http://localhost:8080`).
 
-The redesigned preview is available at [http://localhost:3000/new-look](http://localhost:3000/new-look) (marked `noindex`); both pages link to each other and keep the current `?lat=&lon=&city=` query params when switching.
+The previous `/new-look` preview URL permanently redirects to `/` while preserving query params.
 
 ---
 
@@ -69,7 +67,7 @@ The redesigned preview is available at [http://localhost:3000/new-look](http://l
 - Deterministic provider colors/labels/ordering and agreement stats that never claim "High" confidence with no/single-provider data.
 - Expanded consensus metric tiles (humidity, wind + gusts, precipitation chance, cloud cover, pressure, dew point, UV when reported) and per-provider cloud cover.
 - Deterministic fallback summaries are labelled "Rule-based summary" when the backend LLM is unavailable.
-- `/new-look` redesign preview (same data hooks/API, separate presentation under `components/new-look/`): compact one-row header, copy-link action, provider status strip with expandable chips, weather-aware hero tint, 8 metric tiles including Feels like, clearer agreement cards, denser AI panel, 12h/24h hourly chart with selectable-hour detail, 5-day cards with range bars/spread, and horizontally scrollable provider table.
+- Dashboard layout: compact one-row header, copy-link action, provider status strip with expandable chips, weather-aware hero tint, 8 metric tiles including Feels like, clearer agreement cards, denser AI panel with data signals, 12h/24h hourly chart with selectable-hour detail, 5-day cards with range bars/spread, and a horizontally scrollable provider comparison table with temperature-range hints.
 
 ---
 

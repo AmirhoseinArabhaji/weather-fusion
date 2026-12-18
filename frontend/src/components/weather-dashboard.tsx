@@ -6,28 +6,32 @@ import { useWeatherStream } from '@/hooks/use-weather-stream';
 import { useForecastStream } from '@/hooks/use-forecast-stream';
 import { Toast } from '@/components/toast';
 import DashboardHeader from '@/components/dashboard/header';
-import ProviderRail from '@/components/dashboard/provider-rail';
 import ConsensusHero from '@/components/dashboard/consensus-hero';
 import AiPanel from '@/components/dashboard/ai-panel';
 import HourlyOutlook from '@/components/dashboard/hourly-outlook';
 import DailyForecast from '@/components/dashboard/daily-forecast';
-import ProviderSignals from '@/components/dashboard/provider-signals';
-import Notice from '@/components/dashboard/notice';
-import DesignSwitchLink from '@/components/design-switch-link';
-import type { DailyPoint, HeroMetric, HourlyPoint, ProviderRow } from '@/components/dashboard/types';
-import { CONDITION_ICON, rainColorFor, gradFor, glowFor, themeTokens, weatherIconFor } from '@/components/dashboard-theme';
+import ProviderComparison from '@/components/dashboard/provider-comparison';
+import type {
+  DailyItem,
+  HeroMetric,
+  HourlyItem,
+  ProviderRow,
+  SummarySignal,
+} from '@/components/dashboard/types';
+import { CONDITION_ICON, chipMetaFor, rainColorFor, themeTokens, weatherIconFor } from '@/components/dashboard-theme';
 import {
   capitalize,
+  conditionLabel,
   confidenceFor,
   formatDayLabel,
-  formatHourLabel,
   formatLocalTime,
   formatPressure,
   formatSpread,
-  formatTemp,
   formatTempDeg,
   formatWind,
+  heroAccentFor,
   mean,
+  positionPercent,
   providerColor,
   providerLabel,
   providerSortIndex,
@@ -40,7 +44,7 @@ import type { DailyProviderEvent, ProviderEvent, WeatherObservation } from '@/li
 const THEME_KEY = 'weather-fusion:theme';
 const UNITS_KEY = 'weather-fusion:units';
 
-const DATA_ATTRIBUTIONS = [
+const ATTRIBUTIONS = [
   { label: 'Open-Meteo', href: 'https://open-meteo.com/' },
   { label: 'MET Norway', href: 'https://www.met.no/en' },
   { label: 'OpenWeather', href: 'https://openweathermap.org/' },
@@ -57,12 +61,11 @@ export default function WeatherDashboard() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [providersOpen, setProvidersOpen] = useState(false);
   const [dismissedRateLimitKey, setDismissedRateLimitKey] = useState<string | null>(null);
   const [dismissedToastKey, setDismissedToastKey] = useState<string | null>(null);
   const [dismissedLocationError, setDismissedLocationError] = useState<string | null>(null);
 
-  // Read persisted preferences / system theme after mount to keep SSR and the
-  // first client render identical.
   useEffect(() => {
     let savedTheme: string | null = null;
     let savedUnits: string | null = null;
@@ -70,7 +73,7 @@ export default function WeatherDashboard() {
       savedTheme = window.localStorage.getItem(THEME_KEY);
       savedUnits = window.localStorage.getItem(UNITS_KEY);
     } catch {
-      // storage unavailable
+      // ignore
     }
     const systemDark =
       typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -100,8 +103,6 @@ export default function WeatherDashboard() {
     }
   }, [units, prefsLoaded]);
 
-  // Drives the local-time clock in the consensus panel. 15s is plenty for a
-  // minute-precision display without re-rendering every second.
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 15000);
@@ -117,10 +118,7 @@ export default function WeatherDashboard() {
         : null,
     [location],
   );
-  const forecastParams = useMemo(
-    () => (streamParams ? { ...streamParams, days: 5 } : null),
-    [streamParams],
-  );
+  const forecastParams = useMemo(() => (streamParams ? { ...streamParams, days: 5 } : null), [streamParams]);
 
   const stream = useWeatherStream(streamParams, refreshKey);
   const forecast = useForecastStream(forecastParams, refreshKey);
@@ -142,7 +140,6 @@ export default function WeatherDashboard() {
         ? `about ${Math.max(1, Math.ceil(retryAfterSeconds / 60))} minute${Math.ceil(retryAfterSeconds / 60) === 1 ? '' : 's'}`
         : 'a little while';
 
-  // Today's forecast per provider (rain probability source and binary flag).
   const dailyByProvider = new Map<string, DailyProviderEvent>();
   for (const ev of forecast.dailyEvents) {
     if (ev.status === 'ok' && ev.data) dailyByProvider.set(ev.provider, ev);
@@ -166,9 +163,14 @@ export default function WeatherDashboard() {
     }
     return {
       name: ev.provider,
+      label: providerLabel(ev.provider),
+      color: providerColor(ev.provider),
       tempC: data.temperature,
+      feelsC: data.feels_like,
+      condition: conditionLabel(data.description || data.condition, data.condition),
       humidity: data.humidity,
       cloudPct: data.cloud_cover != null ? Math.round(data.cloud_cover) : null,
+      gust: data.wind_gust ?? null,
       rainPct,
       rainBinary,
     };
@@ -177,6 +179,8 @@ export default function WeatherDashboard() {
   const tempValues = rawRows.map((r) => r.tempC);
   const tempStd = tempValues.length >= 2 ? stddev(tempValues) : 0;
   const tempSpreadC = tempValues.length >= 2 ? Math.max(...tempValues) - Math.min(...tempValues) : 0;
+  const tempMin = tempValues.length > 0 ? Math.min(...tempValues) : 0;
+  const tempMax = tempValues.length > 0 ? Math.max(...tempValues) : 0;
 
   const gradedRain = rawRows.filter((r) => r.rainPct != null && !r.rainBinary);
   const rainValues = gradedRain.map((r) => r.rainPct as number);
@@ -191,15 +195,19 @@ export default function WeatherDashboard() {
     })
     .map((r) => ({
       name: r.name,
-      label: providerLabel(r.name),
-      color: providerColor(r.name),
-      tempDisplay: formatTemp(r.tempC, units),
+      label: r.label,
+      color: r.color,
+      condition: r.condition,
+      tempDisplay: formatTempDeg(r.tempC, units),
+      feelsDisplay: formatTempDeg(r.feelsC, units),
       humidity: r.humidity,
       cloudPct: r.cloudPct,
+      gustDisplay: r.gust != null ? formatWind(r.gust, units) : '—',
       rainPct: r.rainPct,
       rainBinary: r.rainBinary,
       rainOutlierColor:
         r.rainPct != null && !r.rainBinary && Math.abs(r.rainPct - rainMean) > 25 ? outlierColor : t.text2,
+      tempPos: positionPercent(r.tempC, tempMin, tempMax),
     }));
 
   const tempConfidence = confidenceFor(tempStd, 0.8, 1.5, dark, tempValues.length);
@@ -207,9 +215,14 @@ export default function WeatherDashboard() {
   const tempDetail =
     tempValues.length >= 2 ? `${formatSpread(tempSpreadC, units, 1)} spread` : tempValues.length === 1 ? 'one provider' : '—';
   const rainDetail = rainValues.length > 0 ? `${Math.min(...rainValues)}–${Math.max(...rainValues)}%` : '—';
+  // While providers are still arriving, show a neutral Pending state instead
+  // of a prematurely "Single source" agreement card.
+  const heroTempConfidence = stream.consensus ? tempConfidence : confidenceFor(0, 0.8, 1.5, dark, 0);
+  const heroRainConfidence = stream.consensus ? rainConfidence : confidenceFor(0, 12, 22, dark, 0);
+  const heroTempDetail = stream.consensus ? tempDetail : '—';
+  const heroRainDetail = stream.consensus ? rainDetail : '—';
 
-  const forecastLoading =
-    locationLoading || (!!location && forecast.status !== 'done' && forecast.status !== 'error');
+  const forecastLoading = locationLoading || (!!location && forecast.status !== 'done' && forecast.status !== 'error');
   const rainNote =
     rainValues.length === 0
       ? forecastLoading
@@ -224,52 +237,39 @@ export default function WeatherDashboard() {
             : 'Providers broadly agree on rain today';
 
   const streamFailed = stream.status === 'error' && !stream.rateLimited;
-  const providersSettled = !location ? !locationLoading : !!stream.consensus || stream.status === 'done' || stream.status === 'error';
-  const providerChips = stream.providerEvents.map((ev) => ({ provider: ev.provider, status: ev.status }));
+  const providersSettled = !location
+    ? !locationLoading
+    : !!stream.consensus || stream.status === 'done' || stream.status === 'error';
+  const sortedChips = [...stream.providerEvents].sort((a, b) => {
+    const diff = providerSortIndex(a.provider) - providerSortIndex(b.provider);
+    return diff !== 0 ? diff : a.provider.localeCompare(b.provider);
+  });
+  const okChipCount = stream.providerEvents.filter((ev) => ev.status === 'ok').length;
+  const failedChipCount = stream.providerEvents.length - okChipCount;
+  const providersLoading =
+    providerRows.length === 0 &&
+    !streamFailed &&
+    !!location &&
+    (locationLoading || ['idle', 'connecting', 'streaming'].includes(stream.status));
 
-  const hasConsensus = stream.consensus != null;
   const consensus = stream.consensus;
+  const hasConsensus = consensus != null;
   const unitSymbol = units === 'F' ? '°F' : '°C';
   const consensusTempDisplay = consensus ? String(toTempValue(consensus.temperature, units)) : '—';
-  const consensusFeelsDisplay = consensus ? formatTempDeg(consensus.feels_like, units) : '—';
-  const consensusHumidityDisplay = consensus ? `${Math.round(consensus.humidity)}%` : '—';
-  const consensusWindDisplay = consensus ? formatWind(consensus.wind_speed, units) : '—';
+  const timezone = consensus?.location.timezone;
+  const localTime = formatLocalTime(now, timezone);
+  const updatedTime = consensus ? formatLocalTime(new Date(consensus.generated_at), timezone) : null;
+
   const conditionLine = consensus
-    ? `${capitalize(consensus.condition)} · feels like ${consensusFeelsDisplay}`
+    ? capitalize(consensus.condition)
     : streamFailed
       ? 'Conditions unavailable.'
       : stream.rateLimited
         ? 'Request limit reached — retry shortly.'
         : 'Gathering conditions…';
-
-  const heroMetrics: HeroMetric[] = [];
-  if (consensus) {
-    heroMetrics.push({ label: 'Humidity', value: consensusHumidityDisplay });
-    heroMetrics.push({
-      label: 'Wind',
-      value: consensusWindDisplay,
-      sub: consensus.wind_gust != null ? `gusts ${formatWind(consensus.wind_gust, units)}` : undefined,
-    });
-    if (consensus.precip_prob != null) {
-      heroMetrics.push({ label: 'Precip chance', value: `${Math.round(consensus.precip_prob * 100)}%` });
-    }
-    if (consensus.cloud_cover != null) {
-      heroMetrics.push({ label: 'Cloud cover', value: `${Math.round(consensus.cloud_cover)}%` });
-    }
-    if (consensus.pressure != null) {
-      heroMetrics.push({ label: 'Pressure', value: formatPressure(consensus.pressure, units) });
-    }
-    if (consensus.dew_point != null) {
-      heroMetrics.push({ label: 'Dew point', value: formatTempDeg(consensus.dew_point, units) });
-    }
-    if (consensus.uv_index != null) {
-      heroMetrics.push({ label: 'UV index', value: consensus.uv_index.toFixed(1).replace(/\.0$/, '') });
-    }
-  }
   const iconSet = CONDITION_ICON[consensus?.condition ?? 'unknown'];
   const ConditionIcon = (consensus?.is_day ?? true) ? iconSet.day : iconSet.night;
-  const timezone = consensus?.location.timezone;
-  const localTime = formatLocalTime(now, timezone);
+  const accent = heroAccentFor(consensus?.condition ?? 'unknown', consensus?.is_day ?? true);
 
   const consensusCity = consensus?.location.city?.trim() ?? '';
   const consensusCountry = consensus?.location.country?.trim() ?? '';
@@ -285,7 +285,69 @@ export default function WeatherDashboard() {
           ? 'Resolving location…'
           : 'Location needed';
 
-  const summaryLoading = hasConsensus && !stream.summary && stream.status !== 'error';
+  const heroMetrics: HeroMetric[] = [
+    {
+      label: 'Feels like',
+      value: consensus ? formatTempDeg(consensus.feels_like, units) : '—',
+      muted: !consensus,
+    },
+    {
+      label: 'Humidity',
+      value: consensus ? `${Math.round(consensus.humidity)}%` : '—',
+      muted: !consensus,
+    },
+    {
+      label: 'Wind',
+      value: consensus ? formatWind(consensus.wind_speed, units) : '—',
+      sub: consensus?.wind_gust != null ? `gusts ${formatWind(consensus.wind_gust, units)}` : undefined,
+      muted: !consensus,
+    },
+    {
+      label: 'Precip chance',
+      value: consensus?.precip_prob != null ? `${Math.round(consensus.precip_prob * 100)}%` : '—',
+      muted: consensus?.precip_prob == null,
+    },
+    {
+      label: 'Cloud cover',
+      value: consensus?.cloud_cover != null ? `${Math.round(consensus.cloud_cover)}%` : '—',
+      muted: consensus?.cloud_cover == null,
+    },
+    {
+      label: 'Pressure',
+      value: consensus?.pressure != null ? formatPressure(consensus.pressure, units) : '—',
+      muted: consensus?.pressure == null,
+    },
+    {
+      label: 'Dew point',
+      value: consensus?.dew_point != null ? formatTempDeg(consensus.dew_point, units) : '—',
+      muted: consensus?.dew_point == null,
+    },
+    {
+      label: 'UV index',
+      value: consensus?.uv_index != null ? consensus.uv_index.toFixed(1).replace(/\.0$/, '') : '—',
+      muted: consensus?.uv_index == null,
+    },
+  ];
+
+  const signals: SummarySignal[] = [];
+  if (consensus) {
+    signals.push({ label: 'Temp agreement', value: `${tempConfidence.label} · ${tempDetail}` });
+    signals.push({
+      label: 'Precipitation',
+      value: consensus.precip_prob != null ? `${Math.round(consensus.precip_prob * 100)}% consensus chance` : 'Not reported',
+    });
+    signals.push({ label: 'Coverage', value: `${okEvents.length} of ${stream.providerEvents.length} providers` });
+    if (rawRows.length >= 2) {
+      const sortedByTemp = [...rawRows].sort((a, b) => a.tempC - b.tempC);
+      const coolest = sortedByTemp[0];
+      const warmest = sortedByTemp[sortedByTemp.length - 1];
+      signals.push({
+        label: 'Provider range',
+        value: `${coolest.label} ${formatTempDeg(coolest.tempC, units)} → ${warmest.label} ${formatTempDeg(warmest.tempC, units)}`,
+      });
+    }
+  }
+
   const summaryText =
     stream.summary ??
     (stream.status === 'error'
@@ -298,38 +360,37 @@ export default function WeatherDashboard() {
           ? 'Generating AI interpretation…'
           : 'Gathering provider data…');
   const aiLoading = !stream.summary && stream.status !== 'error' && !stream.summaryError;
+  const refreshing = ['connecting', 'streaming'].includes(stream.status) || ['connecting', 'streaming'].includes(forecast.status);
 
-  const hourlyRaw = (forecast.hourly ?? []).slice(0, 24);
-  const hGlobalHigh = hourlyRaw.length > 0 ? Math.max(...hourlyRaw.map((h) => h.temperature)) : 0;
-  const hGlobalLow = hourlyRaw.length > 0 ? Math.min(...hourlyRaw.map((h) => h.temperature)) : 0;
-  const hourlyRange = hGlobalHigh - hGlobalLow || 1;
-  const hourlyPoints: HourlyPoint[] = hourlyRaw.map((h, i) => {
-    const rain = Math.round(h.precip_prob * 100);
-    return {
-      key: `${h.time}-${i}`,
-      hourLabel: formatHourLabel(h.time, timezone),
-      tempDisplay: formatTempDeg(h.temperature, units),
-      spreadDisplay: formatSpread(h.temp_max - h.temp_min, units, 0),
-      rain,
-      barHeight: `${Math.round(66 + ((h.temperature - hGlobalLow) / hourlyRange) * 128)}px`,
-      rainColor: rainColorFor(rain, dark),
-      gradient: gradFor(rain, dark),
-      glow: glowFor(rain),
-    };
-  });
+  const hourlyItems: HourlyItem[] = (forecast.hourly ?? []).slice(0, 24).map((h, i) => ({
+    key: `${h.time}-${i}`,
+    timeIso: h.time,
+    tempC: h.temperature,
+    spreadC: h.temp_max - h.temp_min,
+    rain: Math.round(h.precip_prob * 100),
+    condition: h.condition,
+    description: '',
+  }));
 
-  const dailyPoints: DailyPoint[] = (forecast.daily ?? []).slice(0, 5).map((d, i) => {
+  const dailyRaw = (forecast.daily ?? []).slice(0, 5);
+  const dailyMin = dailyRaw.length > 0 ? Math.min(...dailyRaw.map((d) => d.temp_min)) : 0;
+  const dailyMax = dailyRaw.length > 0 ? Math.max(...dailyRaw.map((d) => d.temp_max)) : 1;
+  const dailyItems: DailyItem[] = dailyRaw.map((d, i) => {
     const rain = Math.round(d.precip_prob * 100);
+    const dayLabel = formatDayLabel(d.date, timezone, now);
     return {
       key: `${d.date}-${i}`,
-      dayLabel: formatDayLabel(d.date, timezone, now),
+      dayLabel,
+      isToday: dayLabel === 'Today',
       highDisplay: formatTempDeg(d.temp_max, units),
       lowDisplay: formatTempDeg(d.temp_min, units),
       rain,
-      condition: d.description || d.condition,
+      condition: conditionLabel(d.description || d.condition, d.condition),
       icon: weatherIconFor(d.condition, true),
       rainColor: rainColorFor(rain, dark),
       spreadDisplay: d.temp_spread > 0 ? formatSpread(d.temp_spread, units, 0) : null,
+      lowPos: positionPercent(d.temp_min, dailyMin, dailyMax),
+      highPos: positionPercent(d.temp_max, dailyMin, dailyMax),
     };
   });
 
@@ -337,12 +398,38 @@ export default function WeatherDashboard() {
     locationError && !location ? 'Enter a city above to load the forecast.' : !location && !locationLoading ? 'Waiting for a location.' : null;
   const hourlyError = forecast.hourlyError ?? (forecast.status === 'error' ? forecast.error : null) ?? noLocationMessage;
   const dailyError = forecast.dailyError ?? (forecast.status === 'error' ? forecast.error : null) ?? noLocationMessage;
-  const providersLoading =
-    providerRows.length === 0 &&
-    !streamFailed &&
-    (locationLoading || ['idle', 'connecting', 'streaming'].includes(stream.status)) &&
-    !!location;
-  const refreshing = ['connecting', 'streaming'].includes(stream.status) || ['connecting', 'streaming'].includes(forecast.status);
+
+  const providerSummary = providersLoading
+    ? 'Checking providers…'
+    : !providersSettled
+      ? `Gathering providers · ${stream.providerEvents.length} responded`
+      : streamFailed && stream.providerEvents.length === 0
+        ? 'Unable to load providers'
+        : failedChipCount > 0
+          ? `${okChipCount}/${stream.providerEvents.length} providers live · ${failedChipCount} failed`
+          : `${okChipCount}/${stream.providerEvents.length} providers live`;
+  const providerTone =
+    streamFailed && stream.providerEvents.length === 0
+      ? 'error'
+      : failedChipCount > 0
+        ? 'warn'
+        : 'ok';
+
+  const noticeStyle = (tone: 'error' | 'warn') => {
+    const palette =
+      tone === 'error'
+        ? {
+            background: dark ? 'oklch(0.28 0.08 25)' : 'oklch(0.97 0.035 30)',
+            borderColor: dark ? 'oklch(0.5 0.13 25)' : 'oklch(0.85 0.08 30)',
+            color: dark ? 'oklch(0.92 0.05 30)' : 'oklch(0.38 0.13 28)',
+          }
+        : {
+            background: dark ? 'oklch(0.28 0.06 75)' : 'oklch(0.97 0.05 85)',
+            borderColor: dark ? 'oklch(0.5 0.13 70)' : 'oklch(0.8 0.13 75)',
+            color: dark ? 'oklch(0.92 0.05 85)' : 'oklch(0.38 0.09 70)',
+          };
+    return palette;
+  };
 
   return (
     <div
@@ -350,10 +437,10 @@ export default function WeatherDashboard() {
       style={{
         background: t.bg,
         color: t.text,
-        transition: 'background 0.3s, color 0.3s',
+        transition: 'background 0.25s, color 0.25s',
       }}
     >
-      <div aria-hidden="true" style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 620, pointerEvents: 'none', background: t.ambient }} />
+      <div aria-hidden="true" className="wf-ambient" style={{ background: t.ambient }} />
 
       <div className="wf-shell">
         <DashboardHeader
@@ -373,85 +460,150 @@ export default function WeatherDashboard() {
         />
 
         {locationError && dismissedLocationError !== locationError && (
-          <Notice
-            tone="warn"
-            dark={dark}
-            onDismiss={() => setDismissedLocationError(locationError)}
-          >
-            {locationError}
-          </Notice>
+          <div role="status" className="wf-notice" style={noticeStyle('warn')}>
+            <span aria-hidden="true">⚠️</span>
+            <span>{locationError}</span>
+            <button type="button" onClick={() => setDismissedLocationError(locationError)} aria-label="Dismiss">
+              ✕
+            </button>
+          </div>
         )}
 
         {streamFailed && (
-          <Notice
-            tone="error"
-            dark={dark}
-            action={
-              <button type="button" className="wf-action-button" onClick={refresh} style={{ color: dark ? 'oklch(0.92 0.05 30)' : 'oklch(0.38 0.13 28)' }}>
-                Retry
-              </button>
-            }
-          >
-            {stream.error ?? 'Unable to load weather data.'}
-          </Notice>
+          <div role="alert" className="wf-notice" style={noticeStyle('error')}>
+            <span aria-hidden="true">⚠️</span>
+            <span>{stream.error ?? 'Unable to load weather data.'}</span>
+            <button type="button" className="wf-notice-action" onClick={refresh}>
+              Retry
+            </button>
+          </div>
         )}
 
         {showRateLimitNotice && rateLimitKey && (
-          <Notice tone="warn" dark={dark} onDismiss={() => setDismissedRateLimitKey(rateLimitKey)}>
-            Free-tier weather services limit how many new locations can be checked per hour. Re-checking the same
-            location is free. Try again in {retryWaitText}, or pick a previously checked location.
-          </Notice>
+          <div role="status" className="wf-notice" style={noticeStyle('warn')}>
+            <span aria-hidden="true">⚠️</span>
+            <span>
+              Free-tier weather services limit how many new locations can be checked per hour. Re-checking the same
+              location is free. Try again in {retryWaitText}, or pick a previously checked location.
+            </span>
+            <button type="button" onClick={() => setDismissedRateLimitKey(rateLimitKey)} aria-label="Dismiss">
+              ✕
+            </button>
+          </div>
         )}
 
-        <ProviderRail t={t} dark={dark} events={providerChips} settled={providersSettled} failedOverall={streamFailed} />
+        <div className="wf-provider-strip" style={{ background: t.glass, borderColor: t.border }}>
+          <button
+            type="button"
+            className="wf-provider-summary"
+            onClick={() => setProvidersOpen((o) => !o)}
+            aria-expanded={providersOpen}
+            aria-controls="wf-provider-chips"
+          >
+            <span
+              aria-hidden="true"
+              className={`wf-status-dot wf-status-dot-${providerTone}`}
+              style={{ animation: !providersSettled ? 'wf-pulse 1.1s ease-in-out infinite' : 'none' }}
+            />
+            <span style={{ color: providerTone === 'error' ? (dark ? 'oklch(0.8 0.15 25)' : 'oklch(0.5 0.17 25)') : t.text2 }}>
+              {providerSummary}
+            </span>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              style={{ color: t.text3, transform: providersOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+          {providersOpen && (
+            <div id="wf-provider-chips" className="wf-provider-chips">
+              {sortedChips.map((ev) => {
+                const meta = chipMetaFor(ev.status, dark);
+                return (
+                  <span
+                    key={ev.provider}
+                    className="wf-chip"
+                    style={{ background: meta.chipBg, borderColor: meta.chipBorder }}
+                  >
+                    <span aria-hidden="true" style={{ background: meta.dotColor, boxShadow: meta.dotGlow }} />
+                    <span style={{ color: t.text2 }}>{providerLabel(ev.provider)}</span>
+                    <span style={{ color: meta.labelColor }}>{meta.label}</span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
-        <div className="wf-hero-grid">
+        <div className="wf-main-grid">
           <ConsensusHero
             t={t}
             locationName={locationName}
             localTime={localTime}
+            updatedTime={updatedTime}
             confidencePercent={consensus?.confidence ?? null}
             tempDisplay={consensusTempDisplay}
             unitSymbol={unitSymbol}
             conditionIcon={ConditionIcon}
             hasData={hasConsensus}
-            loading={locationLoading || stream.status === 'connecting' || stream.status === 'streaming' || stream.status === 'idle'}
+            loading={locationLoading || ['idle', 'connecting', 'streaming'].includes(stream.status)}
             conditionLine={conditionLine}
+            accent={accent}
             metrics={heroMetrics}
-            tempConfidence={tempConfidence}
-            tempDetail={tempDetail}
-            rainConfidence={rainConfidence}
-            rainDetail={rainDetail}
+            tempConfidence={heroTempConfidence}
+            tempDetail={heroTempDetail}
+            rainConfidence={heroRainConfidence}
+            rainDetail={heroRainDetail}
             refreshing={refreshing}
             onRefresh={refresh}
           />
-          <AiPanel t={t} dark={dark} summary={summaryText} fallback={stream.summaryFallback} loading={aiLoading || summaryLoading} />
+          <AiPanel
+            t={t}
+            dark={dark}
+            summary={summaryText}
+            fallback={stream.summaryFallback}
+            loading={aiLoading}
+            signals={signals}
+          />
         </div>
 
-        <HourlyOutlook t={t} dark={dark} items={hourlyPoints} loading={forecastLoading} error={hourlyError} />
-        <DailyForecast t={t} dark={dark} items={dailyPoints} loading={forecastLoading} error={dailyError} />
-        <ProviderSignals t={t} rows={providerRows} note={rainNote} loading={providersLoading} />
+        <HourlyOutlook
+          t={t}
+          dark={dark}
+          timezone={timezone}
+          units={units}
+          items={hourlyItems}
+          loading={forecastLoading}
+          error={hourlyError}
+        />
+        <DailyForecast t={t} items={dailyItems} loading={forecastLoading} error={dailyError} />
+        <ProviderComparison t={t} rows={providerRows} note={rainNote} loading={providersLoading} />
 
         <footer className="wf-footer" style={{ color: t.text3 }}>
           <div>
             Weather data from{' '}
-            {DATA_ATTRIBUTIONS.map((p, i) => (
+            {ATTRIBUTIONS.map((p, i) => (
               <span key={p.label}>
                 <a href={p.href} target="_blank" rel="noreferrer">
                   {p.label}
                 </a>
-                {i < DATA_ATTRIBUTIONS.length - 1 ? ', ' : '.'}
+                {i < ATTRIBUTIONS.length - 1 ? ', ' : '.'}
               </span>
             ))}
           </div>
           <div>
             Location comes from your saved choice, the URL, approximate IP lookup (ipwho.is), or GPS only when you click
-            Locate me. Consensus data is informational and is not a substitute for official weather warnings.
+            Locate. Consensus data is informational and is not a substitute for official weather warnings.
           </div>
-          <div className="wf-footer-links">
-            <DesignSwitchLink href="/new-look">Preview new look →</DesignSwitchLink>
-            <span>© {new Date().getFullYear()} Amirhosein Arabhaji. All rights reserved.</span>
-          </div>
+          <div>© {new Date().getFullYear()} Amirhosein Arabhaji</div>
         </footer>
       </div>
 
