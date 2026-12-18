@@ -219,7 +219,7 @@ func majorityOf(counts map[models.WeatherCondition]int) models.WeatherCondition 
 		if hasKnown && cond == models.ConditionUnknown {
 			continue
 		}
-		if counts[cond] > max {
+		if counts[cond] > max || (counts[cond] == max && counts[cond] > 0 && models.ConditionPriority(cond) > models.ConditionPriority(best)) {
 			best, max = cond, counts[cond]
 		}
 	}
