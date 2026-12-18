@@ -43,13 +43,16 @@ type WeatherObservation struct {
 	FeelsLike   float64  `json:"feels_like"`  // °C
 	// HasFeelsLike is false when a provider has no real apparent-temperature
 	// reading (e.g. MET Norway), so consensus averaging can skip it.
-	HasFeelsLike bool    `json:"-"`
-	Humidity     int     `json:"humidity"`   // percent
-	Pressure     float64 `json:"pressure"`   // hPa
-	WindSpeed    float64 `json:"wind_speed"` // m/s
-	WindDir      int     `json:"wind_dir"`   // degrees
-	Visibility   float64 `json:"visibility"` // km
-	UVIndex      float64 `json:"uv_index"`
+	HasFeelsLike bool     `json:"-"`
+	Humidity     int      `json:"humidity"`              // percent
+	Pressure     float64  `json:"pressure"`              // hPa (mean sea level)
+	WindSpeed    float64  `json:"wind_speed"`            // m/s
+	WindDir      int      `json:"wind_dir"`              // degrees
+	Visibility   float64  `json:"visibility"`            // km
+	WindGust     *float64 `json:"wind_gust,omitempty"`   // m/s
+	CloudCover   *float64 `json:"cloud_cover,omitempty"` // percent
+	DewPoint     *float64 `json:"dew_point,omitempty"`   // °C
+	UVIndex      *float64 `json:"uv_index,omitempty"`
 	// PrecipProb is nil when the provider/endpoint does not expose a real
 	// precipitation probability. PrecipProbIsBinary marks a heuristic 0/1
 	// value that must not be mixed with graduated probabilities.
@@ -70,7 +73,11 @@ type WeatherObservation struct {
 // provider's raw entry) — how much providers disagree on this day's range,
 // not the day's own temperature range.
 type DailyForecast struct {
-	Date        time.Time        `json:"date"`
+	Date time.Time `json:"date"`
+	// LocalDate is the provider's local calendar date (YYYY-MM-DD). It is used
+	// for cross-provider daily alignment and is not serialized, since Date
+	// already carries the corresponding local-midnight instant.
+	LocalDate   string           `json:"-"`
 	TempMin     float64          `json:"temp_min"`    // °C
 	TempMax     float64          `json:"temp_max"`    // °C
 	TempSpread  float64          `json:"temp_spread"` // °C, cross-provider disagreement — see comment above
@@ -138,11 +145,16 @@ type ConsensusHourly struct {
 // This is what the consensus engine produces and what the API returns to the client.
 type ConsensusResult struct {
 	Location    Location `json:"location"`
-	Temperature float64  `json:"temperature"`  // average °C
-	FeelsLike   float64  `json:"feels_like"`   // average °C
-	TempStdDev  float64  `json:"temp_std_dev"` // spread between providers
-	Humidity    float64  `json:"humidity"`     // average percent
-	WindSpeed   float64  `json:"wind_speed"`   // average m/s
+	Temperature float64  `json:"temperature"`           // average °C
+	FeelsLike   float64  `json:"feels_like"`            // average °C
+	TempStdDev  float64  `json:"temp_std_dev"`          // spread between providers
+	Humidity    float64  `json:"humidity"`              // average percent
+	WindSpeed   float64  `json:"wind_speed"`            // average m/s
+	WindGust    *float64 `json:"wind_gust,omitempty"`   // average m/s
+	CloudCover  *float64 `json:"cloud_cover,omitempty"` // average percent
+	DewPoint    *float64 `json:"dew_point,omitempty"`   // average °C
+	Pressure    *float64 `json:"pressure,omitempty"`    // average sea-level hPa
+	UVIndex     *float64 `json:"uv_index,omitempty"`    // average index
 	// PrecipProb is nil when no provider reported a real (non-binary)
 	// precipitation probability for the current conditions.
 	PrecipProb  *float64             `json:"precip_prob,omitempty"` // average 0–1
@@ -153,13 +165,18 @@ type ConsensusResult struct {
 	GeneratedAt time.Time            `json:"generated_at"`
 }
 
-// WeatherRequest carries the inbound query parameters.
+// WeatherRequest carries the inbound query parameters plus resolved location
+// metadata populated by the handler after geocoding.
 type WeatherRequest struct {
 	City  string   `form:"city"`
 	Lat   *float64 `form:"lat"`
 	Lon   *float64 `form:"lon"`
 	Days  int      `form:"days"`
 	Units string   `form:"units"`
+
+	// Resolved metadata (not bound from query params):
+	Timezone  string   `form:"-"`
+	Elevation *float64 `form:"-"`
 }
 
 // Normalize trims and lowercases request fields. Call before Validate.

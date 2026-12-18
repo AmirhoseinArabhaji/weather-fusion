@@ -177,3 +177,37 @@ func TestMergeHourlyExcludesBinaryPrecip(t *testing.T) {
 		t.Errorf("expected precip 0.2 excluding binary provider, got %f", res[0].PrecipProb)
 	}
 }
+
+func TestMergeDailyAlignsByLocalDateAndExcludesUnknownConditions(t *testing.T) {
+	forecasts := []*models.ProviderForecast{
+		{
+			Provider: "a",
+			Days: []models.DailyForecast{{
+				Date: time.Date(2026, 9, 6, 22, 0, 0, 0, time.UTC), LocalDate: "2026-09-07",
+				TempMin: 10, TempMax: 20, Condition: models.ConditionUnknown, Description: "weird",
+			}},
+		},
+		{
+			Provider: "b",
+			Days: []models.DailyForecast{{
+				// Same local date arrives as a different instant value; LocalDate
+				// must still align both providers into one day bucket.
+				Date: time.Date(2026, 9, 7, 0, 0, 0, 0, time.UTC), LocalDate: "2026-09-07",
+				TempMin: 12, TempMax: 22, Condition: models.ConditionClear, Description: "clear",
+			}},
+		},
+	}
+	res := MergeDaily(forecasts)
+	if len(res) != 1 {
+		t.Fatalf("expected 1 aligned day, got %d: %+v", len(res), res)
+	}
+	if res[0].LocalDate != "2026-09-07" {
+		t.Errorf("expected LocalDate preserved, got %q", res[0].LocalDate)
+	}
+	if res[0].Condition != models.ConditionClear {
+		t.Errorf("expected unknown excluded from daily majority, got %s", res[0].Condition)
+	}
+	if math.Abs(res[0].TempMin-11) > 1e-6 || math.Abs(res[0].TempMax-21) > 1e-6 {
+		t.Errorf("expected averaged temps 11/21, got %v/%v", res[0].TempMin, res[0].TempMax)
+	}
+}
