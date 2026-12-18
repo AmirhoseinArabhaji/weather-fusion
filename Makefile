@@ -10,11 +10,13 @@ dev-frontend: ## Run Next.js dev server
 build: ## Build backend binary
 	$(MAKE) -C backend build
 
-test: ## Run backend tests
+test: ## Run backend and frontend tests
 	$(MAKE) -C backend test
+	$(MAKE) -C frontend test
 
-lint: ## Run backend linter
+lint: ## Run backend and frontend linters
 	$(MAKE) -C backend lint
+	$(MAKE) -C frontend lint
 
 infra-up: ## Start Redis
 	docker compose up -d redis

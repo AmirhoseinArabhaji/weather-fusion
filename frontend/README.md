@@ -1,14 +1,15 @@
 # Frontend — Weather Fusion
 
-Next.js frontend for the Weather Fusion platform. Displays aggregated weather data, consensus results, confidence scores, and LLM-generated summaries.
+Next.js (App Router) frontend for Weather Fusion. Streams provider results, consensus metrics, hourly/daily forecasts and the AI interpretation from the Go backend over SSE.
 
 ---
 
 ## Stack
 
-- **Next.js** — React framework (App Router)
-- **TypeScript**
-- **Tailwind CSS**
+- **Next.js 16** · **React 19** · **TypeScript**
+- **Vitest** — unit tests
+- Custom responsive CSS (no Tailwind/PostCSS)
+- `weather-icons-react` for condition icons
 
 ---
 
@@ -17,10 +18,17 @@ Next.js frontend for the Weather Fusion platform. Displays aggregated weather da
 ```
 frontend/
 ├── src/
-│   ├── app/          Pages and layouts (App Router)
-│   └── components/   UI components
-├── public/           Static assets
-└── next.config.ts    Next.js config
+│   ├── app/                  App Router pages, layout, global CSS
+│   ├── components/
+│   │   ├── dashboard/        Header, hero, AI panel, hourly/daily, provider rail/signals, notices
+│   │   ├── dashboard-theme.ts
+│   │   ├── location-autocomplete.tsx
+│   │   ├── toast.tsx
+│   │   └── weather-dashboard.tsx
+│   ├── hooks/                SSE streams, location resolution, location search
+│   └── lib/                  SSE parser, API types, pure formatting helpers + tests
+├── next.config.ts            Security headers, standalone output
+└── Dockerfile
 ```
 
 ---
@@ -29,31 +37,44 @@ frontend/
 
 ```bash
 cp .env.local.example .env.local
-# Edit .env.local if needed
-
 npm install
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+Open [http://localhost:3000](http://localhost:3000). The backend must be running (default `http://localhost:8080`).
 
 ---
 
 ## Environment Variables
 
-See [`.env.local.example`](.env.local.example).
-
-| Variable              | Description                        |
-|-----------------------|------------------------------------|
-| `NEXT_PUBLIC_API_URL` | Backend API base URL               |
+| Variable | Description |
+|----------|-------------|
+| `NEXT_PUBLIC_API_URL` | Backend API base URL (default `http://localhost:8080`; baked at build time in Docker) |
+| `NEXT_PUBLIC_GA_ID` | Optional Google Analytics measurement ID |
 
 ---
 
-## Make Targets
+## Features
 
-| Target              | Description            |
-|---------------------|------------------------|
-| `make dev`          | Start dev server       |
-| `make build`        | Production build       |
-| `make lint`         | Run ESLint             |
-| `make format`       | Run Prettier           |
+- Shared SSE hook (`useSSEStream`) handling `done`, EOF, malformed events, aborts, HTTP/validation errors and `Retry-After`.
+- Timezone-aware hourly/daily labels using the forecast location's timezone, with Today/Tomorrow labels.
+- °C/°F toggle and persisted theme/units; `prefers-color-scheme` and `prefers-reduced-motion` respected.
+- URL-shareable manual locations (`?city=` or `?lat=&lon=&city=`); explicit "Locate me" GPS button (no unprompted permission dialog).
+- Accessible combobox autocomplete, ARIA toggle groups, live regions, loading skeletons, retry/refresh, attribution footer.
+- Deterministic provider colors/labels/ordering and agreement stats that never claim "High" confidence with no/single-provider data.
+- Deterministic fallback summaries are labelled "Rule-based summary" when the backend LLM is unavailable.
+
+---
+
+## Scripts / Make Targets
+
+| Command | Description |
+|---------|-------------|
+| `npm run dev` | Start dev server |
+| `npm run build` | Production build |
+| `npm run start` | Start production server |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | TypeScript check |
+| `npm test` | Vitest unit tests |
+| `npm run format` | Prettier |
+| `make test` / `make type-check` / `make lint` / `make build` | Make wrappers |
