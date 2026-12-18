@@ -13,7 +13,7 @@ import HourlyOutlook from '@/components/dashboard/hourly-outlook';
 import DailyForecast from '@/components/dashboard/daily-forecast';
 import ProviderSignals from '@/components/dashboard/provider-signals';
 import Notice from '@/components/dashboard/notice';
-import type { DailyPoint, HourlyPoint, ProviderRow } from '@/components/dashboard/types';
+import type { DailyPoint, HeroMetric, HourlyPoint, ProviderRow } from '@/components/dashboard/types';
 import { CONDITION_ICON, rainColorFor, gradFor, glowFor, themeTokens, weatherIconFor } from '@/components/dashboard-theme';
 import {
   capitalize,
@@ -21,6 +21,7 @@ import {
   formatDayLabel,
   formatHourLabel,
   formatLocalTime,
+  formatPressure,
   formatSpread,
   formatTemp,
   formatTempDeg,
@@ -166,6 +167,7 @@ export default function WeatherDashboard() {
       name: ev.provider,
       tempC: data.temperature,
       humidity: data.humidity,
+      cloudPct: data.cloud_cover != null ? Math.round(data.cloud_cover) : null,
       rainPct,
       rainBinary,
     };
@@ -192,6 +194,7 @@ export default function WeatherDashboard() {
       color: providerColor(r.name),
       tempDisplay: formatTemp(r.tempC, units),
       humidity: r.humidity,
+      cloudPct: r.cloudPct,
       rainPct: r.rainPct,
       rainBinary: r.rainBinary,
       rainOutlierColor:
@@ -231,12 +234,37 @@ export default function WeatherDashboard() {
   const consensusHumidityDisplay = consensus ? `${Math.round(consensus.humidity)}%` : '—';
   const consensusWindDisplay = consensus ? formatWind(consensus.wind_speed, units) : '—';
   const conditionLine = consensus
-    ? `${capitalize(consensus.condition)} · feels like ${consensusFeelsDisplay} · humidity ${consensusHumidityDisplay} · wind ${consensusWindDisplay}`
+    ? `${capitalize(consensus.condition)} · feels like ${consensusFeelsDisplay}`
     : streamFailed
       ? 'Conditions unavailable.'
       : stream.rateLimited
         ? 'Request limit reached — retry shortly.'
         : 'Gathering conditions…';
+
+  const heroMetrics: HeroMetric[] = [];
+  if (consensus) {
+    heroMetrics.push({ label: 'Humidity', value: consensusHumidityDisplay });
+    heroMetrics.push({
+      label: 'Wind',
+      value: consensusWindDisplay,
+      sub: consensus.wind_gust != null ? `gusts ${formatWind(consensus.wind_gust, units)}` : undefined,
+    });
+    if (consensus.precip_prob != null) {
+      heroMetrics.push({ label: 'Precip chance', value: `${Math.round(consensus.precip_prob * 100)}%` });
+    }
+    if (consensus.cloud_cover != null) {
+      heroMetrics.push({ label: 'Cloud cover', value: `${Math.round(consensus.cloud_cover)}%` });
+    }
+    if (consensus.pressure != null) {
+      heroMetrics.push({ label: 'Pressure', value: formatPressure(consensus.pressure, units) });
+    }
+    if (consensus.dew_point != null) {
+      heroMetrics.push({ label: 'Dew point', value: formatTempDeg(consensus.dew_point, units) });
+    }
+    if (consensus.uv_index != null) {
+      heroMetrics.push({ label: 'UV index', value: consensus.uv_index.toFixed(1).replace(/\.0$/, '') });
+    }
+  }
   const iconSet = CONDITION_ICON[consensus?.condition ?? 'unknown'];
   const ConditionIcon = (consensus?.is_day ?? true) ? iconSet.day : iconSet.night;
   const timezone = consensus?.location.timezone;
@@ -388,6 +416,7 @@ export default function WeatherDashboard() {
             hasData={hasConsensus}
             loading={locationLoading || stream.status === 'connecting' || stream.status === 'streaming' || stream.status === 'idle'}
             conditionLine={conditionLine}
+            metrics={heroMetrics}
             tempConfidence={tempConfidence}
             tempDetail={tempDetail}
             rainConfidence={rainConfidence}

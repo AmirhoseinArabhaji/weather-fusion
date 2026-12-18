@@ -7,6 +7,7 @@ import {
   formatDayLabel,
   formatHourLabel,
   formatLocalTime,
+  formatPressure,
   formatSpread,
   formatTemp,
   formatTempDeg,
@@ -36,6 +37,11 @@ describe('temperature and wind conversion', () => {
   it('formats wind in m/s or mph', () => {
     expect(formatWind(5, 'C')).toBe('5.0 m/s');
     expect(formatWind(5, 'F')).toBe('11 mph');
+  });
+
+  it('formats pressure in hPa or inHg', () => {
+    expect(formatPressure(1015.2, 'C')).toBe('1015 hPa');
+    expect(formatPressure(1013.25, 'F')).toBe('29.92 inHg');
   });
 });
 
